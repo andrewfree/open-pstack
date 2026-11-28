@@ -14,7 +14,7 @@ Nothing beyond `AGENTS.md`. The package scripts install their own dependencies.
 
 ## Review and merge
 
-`AGENTS.md`: this repository lands on green once `verify` and `live-gate` pass and no review thread is unresolved. Mergify reads no `hold` label here; keep a pull request a draft to stop it landing. `.github/workflows/unfret-threads.yml` resolves Unfret's threads. Before posting `live-gate`, read the other reviewers' threads with `watch-pr --status-only`, then fix or answer each one and resolve it.
+`AGENTS.md`: on this fork Mergify and Unfret do not run, so an operator merges by hand once `local-ci` and `live-gate` pass and no review thread is unresolved; keep a pull request a draft to stop it landing. Before posting `live-gate`, read the other reviewers' threads with `watch-pr --status-only`, then fix or answer each one and resolve it.
 
 ## Deploy or release
 
