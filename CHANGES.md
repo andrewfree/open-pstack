@@ -5,6 +5,8 @@ This port applies the Cursor → Claude Code substitutions in skill bodies. Earl
 
 ## Unreleased
 
+- `AGENTS.md`'s merge policy and `.agents/run-these.md` say that Mergify and Unfret do not run on this fork, so an operator merges by hand once `local-ci` and `live-gate` pass on the head and no review thread is unresolved. Upstream's merge paragraph is kept as written for upstream. Agents had waited for a Mergify merge that never comes.
+
 - Setup calls native Codex `wait_agent` after probe and smoke dispatch. It reads every native, T3 and external worker result before dispatching the separate judge, then drains the judge through its selected route. Completion notifications alone do not satisfy setup's native Codex wait requirement.
 - If a verification launcher cannot be replaced, move the owned script aside and retain its bytes. Keep the run lock when an unresolved slot may still execute candidate arguments, and preserve the original preflight error alongside cleanup failures. Settings, native proof checks and publication rules are unchanged.
 - Preserve failed nested evaluation bundles and source metadata, compare deep duplicate records without recursion, accept request-scoped receipts without timing, reject invalid partial counters before merging snapshots, and label each trial group's source kind in neutral reports.
