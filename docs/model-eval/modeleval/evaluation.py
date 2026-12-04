@@ -9,7 +9,7 @@ GROUP_FIELDS = ("task_id", "category", "provider", "model", "effort", "config_id
 CANDIDATE_FIELDS = ("provider", "model", "effort", "config_id", "source_kind")
 
 
-def _validate(trial):
+def validate_trial(trial):
     errors = _event_errors(trial)
     for field in ("trial_id", "task_id", "category", "provider", "model", "config_id"):
         if not isinstance(trial.get(field), str) or not trial[field].strip():
@@ -26,6 +26,9 @@ def _validate(trial):
         errors.append("invalid source_kind")
     if not _integer(trial.get("attempt")) or trial["attempt"] < 1:
         errors.append("attempt must be a positive integer")
+    cache = trial.get("cache_condition")
+    if cache is not None and (not isinstance(cache, str) or not cache.strip()):
+        errors.append("cache_condition must be a nonempty string or null")
     if not isinstance(trial.get("status"), str) or trial["status"] not in {"success", "failed", "timeout"}:
         errors.append("invalid status")
     if trial.get("correct") is not None and type(trial["correct"]) is not bool:
@@ -112,13 +115,14 @@ def summarize_trials(trials, min_repeats=5):
     unique, errors, duplicates = _deduplicate(trials, "trial_id")
     grouped = {}
     for trial in unique:
-        problems = _validate(trial)
+        problems = validate_trial(trial)
         if problems:
             errors.append({"trial_id": trial["trial_id"], "errors": problems})
             continue
         key = tuple(trial.get(field) for field in GROUP_FIELDS)
         grouped.setdefault(key, []).append(trial)
     groups, candidates, ranking_reasons = [], {}, []
+    cache_by_task = {}
     for key, rows in sorted(grouped.items(), key=lambda item: json.dumps(item[0])):
         group = dict(zip(GROUP_FIELDS, key))
         repeats, repeat_problems = _repeat_summaries(rows)
@@ -127,7 +131,11 @@ def summarize_trials(trials, min_repeats=5):
         known_correct = sum(row.get("correct") is not None for row in rows)
         passed = sum(row.get("correct") is True for row in rows)
         critical = sum(row["critical_failure"] for row in rows)
+        cache = {(row.get("cache_condition") or "unknown").strip().casefold() for row in rows} - {"unknown"}
+        cache_by_task.setdefault((group["task_id"], group["category"]), set()).update(cache)
         reasons = []
+        if len(cache) > 1:
+            reasons.append("explicit cache conditions conflict within the group")
         if len(repeats) < required_repeats:
             reasons.append(f"pilot: fewer than {required_repeats} independent repeats")
         if any(row.get("repeat_id") is None for row in rows):
@@ -152,7 +160,7 @@ def summarize_trials(trials, min_repeats=5):
         first_known = sum(item["first_pass_correct"] is not None for item in repeats)
         first_passes = sum(item["first_pass_correct"] is True for item in repeats)
         group.update({
-            "count": len(rows), "correctness_observed": known_correct,
+            "count": len(rows), "cache_conditions": sorted(cache), "correctness_observed": known_correct,
             "correctness_unknown": len(rows) - known_correct, "verified_passes": passed,
             "verified_pass_fraction": _money(Decimal(passed) / known_correct) if known_correct else None,
             "critical_failures": critical,
@@ -185,6 +193,8 @@ def summarize_trials(trials, min_repeats=5):
     conditions = {(key[2], key[3], key[4]) for key in candidates}
     if len(conditions) > 1:
         ranking_reasons.append("effort, configuration, or source conditions differ")
+    if any(len(cache) > 1 for cache in cache_by_task.values()):
+        ranking_reasons.append("explicit cache conditions conflict for a matched task")
     coverage = [{(group["task_id"], group["category"]): group["repeat_count"] for group in candidate_groups}
                 for candidate_groups in candidates.values()]
     if coverage and any(item != coverage[0] for item in coverage[1:]):

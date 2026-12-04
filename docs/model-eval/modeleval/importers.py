@@ -134,6 +134,14 @@ def _writes(usage, total):
         usage["cache_write_unknown"] = total
 
 
+def _nonrequest_usage(*objects):
+    return any(
+        any(obj.get(flag) not in (None, False) for flag in ("cumulative", "is_cumulative"))
+        or any(obj.get(scope) not in (None, "request") for scope in ("usage_kind", "usage_scope", "usageScope"))
+        for obj in objects
+    )
+
+
 def _invalid_usage_counters(raw):
     if any(k in _COUNTER_KEYS and v is not None and _counter(v) is None for k, v in raw.items()):
         return True
@@ -444,6 +452,9 @@ def import_file(path, format, billing_basis="subscription", *, byte_limit=None):
                 metadata["ignored_lines"] += 1
                 return
             metadata["usage_events"] += 1
+            if _nonrequest_usage(obj, message, message["usage"]):
+                diagnostic("aggregate_usage_without_request_identity", line, True)
+                return
             identity = obj.get("requestId") or obj.get("request_id") or _id(message)
             if not isinstance(identity, str) or not identity:
                 diagnostic("assistant_usage_without_request_identity", line, True)
@@ -458,7 +469,7 @@ def import_file(path, format, billing_basis="subscription", *, byte_limit=None):
                 metadata["ignored_lines"] += 1
                 return
             metadata["usage_events"] += 1
-            if obj.get("usageScope") not in (None, "request") or not _id(obj) and obj.get("usageScope") != "request":
+            if _nonrequest_usage(obj, obj["usage"]) or not _id(obj) and obj.get("usageScope") != "request":
                 diagnostic("aggregate_usage_without_request_identity", line, True)
                 return
             emit(obj, obj["usage"], "kimi", "kimi", line, _id(obj))
@@ -470,7 +481,7 @@ def import_file(path, format, billing_basis="subscription", *, byte_limit=None):
             metadata["usage_events"] += 1
             provider = _provider(obj.get("provider"))
             scopes = (obj.get("usage_scope"), obj.get("usageScope"))
-            if any(scope not in (None, "request") for scope in scopes) or not _id(obj) and "request" not in scopes:
+            if _nonrequest_usage(obj, obj["usage"]) or not _id(obj) and "request" not in scopes:
                 diagnostic("receipt_usage_granularity_unknown", line, True)
                 return
             data = {k: obj[k] for k in ("model", "status", "elapsedMs", "startedAt", "completedAt", "costUsd") if k in obj}
@@ -487,10 +498,10 @@ def import_file(path, format, billing_basis="subscription", *, byte_limit=None):
                 warnings.append("receipt_input_token_semantics_unknown")
             emit(data, receipt_usage, dialect, provider, line, _id(obj), warnings)
             return
-        scopes = (obj.get("usage_scope"), obj.get("usageScope"))
+        envelope = obj
+        response = {}
         if kind in {"response.completed", "response.failed"} and isinstance(obj.get("response"), dict):
             response = obj["response"]
-            scopes += (response.get("usage_scope"), response.get("usageScope"))
             # The Responses API nests telemetry alongside content. Select metadata
             # explicitly, retaining outer event status and timestamp precedence.
             obj = {key: value for key, value in obj.items() if key in {
@@ -511,7 +522,7 @@ def import_file(path, format, billing_basis="subscription", *, byte_limit=None):
             return
         metadata["usage_events"] += 1
         identity = _id(obj)
-        if any(scope in ("session", "turn", "aggregate") for scope in scopes):
+        if _nonrequest_usage(envelope, response, raw):
             diagnostic("aggregate_usage_without_request_identity", line, True)
             return
         provider = "xai" if mode == "grok" else _provider(obj.get("provider", "openai"))

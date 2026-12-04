@@ -11,7 +11,7 @@ import sys
 
 from .accounting import summarize
 from .cases import _SUITE_PATH, grade_response, list_cases, prompt_for, suite_sha256
-from .evaluation import summarize_trials
+from .evaluation import summarize_trials, validate_trial
 from .importers import FORMATS, import_file
 from .reporting import render_html, render_markdown
 
@@ -121,8 +121,7 @@ def grade_bundle(response_text, receipt):
                   "model_verified": receipt["model_verified"],
                   "model_provenance": receipt.get("model_provenance", "see receipt"),
                   "actual_charge_usd": None})
-    checked = summarize_trials([trial])
-    if checked["errors"]:
+    if validate_trial(trial):
         raise ValueError("invalid trial receipt values")
     return trial
 

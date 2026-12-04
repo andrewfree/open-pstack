@@ -117,7 +117,9 @@ qualification with visible errors.
 At least five independent repeats per task/candidate are required, even when
 `min_repeats` is lower. A higher requested minimum is honored. Every candidate
 must cover the same task/category set with equal independent repeat counts.
-Source must be controlled; effort and configuration must match. Unknown effort,
+Source must be controlled; effort and configuration must match. Explicit cache
+conditions are preserved per group. A conflict within a group or across groups
+for the same task and category blocks the ordering. Unknown effort,
 any unknown correctness, missing latency, corrupt trials, and contradictory IDs
 block ranking. No observations are reclassified as controlled by the scorer.
 

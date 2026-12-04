@@ -87,7 +87,9 @@ Keep the public grader and answer keys unavailable to candidates during capture.
 
 `grade-bundle` preserves an explicit `source_kind` of `synthetic`,
 `observational`, or `controlled`. Noncontrolled receipts remain ineligible for
-ranking. Receipts without this field retain the command's controlled-pilot
+ranking. Grade each attempt with its original positive attempt number. The
+`trials` command checks that each repeat contains the full attempt sequence.
+Receipts without this field retain the command's controlled-pilot
 default; this default is a caller assertion, not independent provenance proof.
 
 Unit tests, invented records, and generated example reports are synthetic

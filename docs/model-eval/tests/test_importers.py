@@ -436,6 +436,21 @@ class ImportTests(unittest.TestCase):
                 self.assertFalse(result["records"])
                 self.assertIn("contradictory_partial_usage", self.codes(result))
 
+    def test_aggregate_markers_never_count_or_poison_requests_with_the_same_id(self):
+        markers = ({"cumulative": True}, {"is_cumulative": True}, {"usage_kind": "aggregate"},
+                   {"usageScope": "cumulative"}, {"usage_scope": "session"})
+        for marker in markers:
+            for placement in ("outer", "response", "usage"):
+                with self.subTest(marker=marker, placement=placement):
+                    suspect = {"type": "response.completed", "response": request(counters(i=200))}
+                    where = {"outer": suspect, "response": suspect["response"], "usage": suspect["response"]["usage"]}
+                    where[placement].update(marker)
+                    event = request(counters())
+                    for events in ([suspect, event], [event, suspect]):
+                        result = self.load(events, "openai")
+                        self.assertEqual([row["usage"]["input_total"] for row in result["records"]], [100])
+                        self.assertIn("aggregate_usage_without_request_identity", self.codes(result))
+
     def test_generic_duplicate_and_native_cache_details(self):
         e = {"object": "chat.completion", "id": "secret-request-id", "model": "gpt-6-sol",
              "usage": {"prompt_tokens": 100, "completion_tokens": 15, "prompt_tokens_details": {"cached_tokens": 80},

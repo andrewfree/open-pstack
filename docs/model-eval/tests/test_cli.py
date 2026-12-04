@@ -115,6 +115,23 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(result['correct'])
         self.assertEqual(result['elapsed_seconds'],1)
 
+    def test_grade_bundle_accepts_later_attempts_but_trials_requires_the_sequence(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            receipt, response = Path(scratch) / "receipt.json", Path(scratch) / "response.json"
+            response.write_text("{}")
+            attempts = []
+            for number in (1, 2, 3):
+                receipt.write_text(json.dumps(self.receipt() | {
+                    "trial_id": str(number), "attempt": number, "status": "failed",
+                }))
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(main(["grade-bundle", "--response", str(response), "--receipt", str(receipt)]), 0)
+                attempts.extend(json.loads(output.getvalue())["trials"])
+            self.assertEqual([row["attempt"] for row in attempts], [1, 2, 3])
+            self.assertFalse(summarize_trials(attempts)["errors"])
+            self.assertTrue(summarize_trials(attempts[1:])["errors"])
+
     def test_importer_exclusions_survive_summary_and_report(self):
         with tempfile.TemporaryDirectory() as scratch:
             source, target = Path(scratch)/'input.json',Path(scratch)/'out.json'

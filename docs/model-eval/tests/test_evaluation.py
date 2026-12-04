@@ -66,6 +66,23 @@ class EvaluationTests(unittest.TestCase):
         group = next(group for group in result['groups'] if group['model']=='configured-only')
         self.assertIn('served model identity is unverified',group['inconclusive_reasons'])
 
+    def test_explicit_cache_conditions_must_agree_in_matched_groups(self):
+        cold = repeats(cache_condition="cold")
+        warm = repeats("fast", cache_condition="warm", elapsed_seconds=1)
+        result = summarize_trials(cold + warm)
+        self.assertEqual(result["ranking"]["verdict"], "INCONCLUSIVE")
+        self.assertEqual({tuple(group["cache_conditions"]) for group in result["groups"]},
+                         {("cold",), ("warm",)})
+        mixed = summarize_trials(cold[:4] + [cold[4] | {"cache_condition": "warm"}] +
+                                 repeats("fast", cache_condition="cold"))
+        self.assertEqual(mixed["ranking"]["verdict"], "INCONCLUSIVE")
+        self.assertFalse(next(group for group in mixed["groups"] if group["model"] == "careful")["ranking_eligible"])
+
+        same = summarize_trials(cold + repeats("fast", cache_condition="cold", elapsed_seconds=1) +
+                                repeats(task="task-b", cache_condition=" warm ") +
+                                repeats("fast", task="task-b", cache_condition="WARM", elapsed_seconds=1))
+        self.assertEqual(same["ranking"]["verdict"], "QUALIFIED_DESCRIPTIVE_ORDERING")
+
     def test_correctness_beats_speed_and_cost(self):
         careful = repeats()
         quick = repeats("quick", elapsed_seconds=1, api_equivalent_usd="0.00001")
