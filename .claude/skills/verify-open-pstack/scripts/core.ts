@@ -30,6 +30,9 @@ export function classify(files: ChangedFile[], registry: Registry): Selection {
     if (!path || path.startsWith('/') || path.split('/').includes('..')) throw new Error(`Unsafe path: ${path}`);
     if (versionOnly.has(path) && Object.hasOwn(VERSION_MANIFESTS, path)) { features.add(`${VERSION_MANIFESTS[path]}:hook:startup`); continue; }
     let covered = false;
+    if (path === 'plugins/pstack/skills/poteto-mode/references/provider-dispatch.md' || path === 'plugins/pstack/skills/setup-pstack/SKILL.md') {
+      features.add('codex:kimi-cliproxy');
+    }
     if (registry.assets.some(p => matches(path, p))) {
       if (path !== 'plugins/pstack/assets/logo.png') throw new Error(`Unmapped asset consumer: ${path}`);
       features.add('codex:assets:codex'); covered = true;
