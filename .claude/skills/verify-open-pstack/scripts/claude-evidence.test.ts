@@ -447,3 +447,19 @@ describe('Claude native candidate evidence', () => {
     await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Conflicting Claude tool result');
   });
 });
+
+test('selected proxy case binds native T3 calls and rejects unrelated MCP tools', async () => {
+  const { expected, events } = await fixture();
+  const name = 'mcp__t3-code__orchestrator_capabilities', args = { search: 'kimi-k3.1-pro' };
+  const catalog = { providers: [{ providerInstanceId: 'proxy' }] };
+  events.splice(8, 0, use('t3-call', name, args), result('t3-call', JSON.stringify(catalog), {}));
+  await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Forbidden MCP tool');
+  const proxyCase = { ...expected, allowT3Proxy: true };
+  expect((await parseClaudeEvidence(serialize(events), proxyCase)).session.appTools).toEqual([
+    { tool: 'orchestrator_capabilities', arguments: args, result: catalog },
+  ]);
+  events[9]!.message.content[0].is_error = true;
+  expect((await parseClaudeEvidence(serialize(events), proxyCase)).session.appTools?.[0]?.result).toEqual({});
+  events[8]!.message.content[0].name = 'mcp__other__orchestrator_capabilities';
+  await expect(parseClaudeEvidence(serialize(events), proxyCase)).rejects.toThrow('Forbidden MCP tool');
+});

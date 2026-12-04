@@ -11,6 +11,7 @@ export interface ClaudeEvidenceOptions {
   sessionId?: string;
   model?: string;
   writePolicy?: NativeWritePolicy;
+  allowT3Proxy?: boolean;
 }
 export interface ClaudeSkillEvidence { name: string; path: string; sha256: string; toolUseId: string }
 export interface ClaudeHookEvidence { hookId: string; declaredCommand: string; contextPath: string; contextHash: string }
@@ -44,6 +45,21 @@ function object(value: unknown): ObjectValue {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Invalid Claude native event object');
   return value as ObjectValue;
 }
+const proxyTools = new Set(['orchestrator_capabilities', 'delegate_task', 'task_status', 't3_thread_read']);
+const t3Prefix = 'mcp__t3-code__';
+type AppTool = NonNullable<SessionRecord['appTools']>[number];
+type AppCall = Omit<AppTool, 'result'> & { result?: ObjectValue };
+
+function proxyResult(block: ObjectValue): ObjectValue {
+  if (block.is_error === true) return {};
+  const content = block.content;
+  const text = Array.isArray(content) && content.length === 1 ? object(content[0]).text : content;
+  if (typeof text !== 'string') throw new Error('Missing native Claude T3 tool result');
+  const payload = object(JSON.parse(text));
+  if ('structuredContent' in payload) return payload.isError === true ? {} : object(payload.structuredContent);
+  return payload;
+}
+
 function string(value: unknown, label: string): string {
   if (typeof value !== 'string' || !value) throw new Error(`Missing Claude ${label}`);
   return value;
@@ -132,6 +148,7 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
   const initIndex = events.indexOf(init), resultIndex = events.indexOf(results[0]!);
   if (resultIndex <= initIndex) throw new Error('Claude terminal result precedes init');
   const tools = new Map<string, Tool>(), agents = new Map<string, AgentCall>();
+  const appCalls = new Map<string, AppCall>();
   for (const [index, event] of events.entries()) {
     if (event.type !== 'assistant' && event.type !== 'user') continue;
     if (index < initIndex || index > resultIndex) throw new Error('Claude message outside native session boundaries');
@@ -145,7 +162,18 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
       const block = object(value);
       if (event.type === 'assistant' && block.type === 'tool_use') {
         const name = string(block.name, 'tool name');
-        if (name.startsWith('mcp__')) throw new Error('Forbidden MCP tool in Claude candidate session');
+        if (name.startsWith('mcp__')) {
+          const tool = name.slice(t3Prefix.length);
+          if (!expected.allowT3Proxy || !name.startsWith(t3Prefix) || !proxyTools.has(tool) || event.parent_tool_use_id != null) {
+            throw new Error('Forbidden MCP tool in Claude candidate session');
+          }
+          if (event.isReplay !== true) {
+            const id = string(block.id, 'T3 tool id'), args = object(block.input);
+            const prior = appCalls.get(id);
+            if (prior && (prior.tool !== tool || !Bun.deepEquals(prior.arguments, args))) throw new Error('Conflicting Claude T3 tool invocation');
+            if (!prior) appCalls.set(id, { tool, arguments: args });
+          }
+        }
         if (name === 'Bash' && forbiddenCommand(string(object(block.input).command, 'Bash command'))) throw new Error('Forbidden command in Claude candidate session');
         if (name === 'Write' || name === 'Edit') await assertAllowedWrite(string(object(block.input).file_path, 'write target'), cwd, expected.writePolicy);
       }
@@ -169,6 +197,12 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
         if (!prior) tools.set(id, { id, name: block.name, input: argument, args });
       }
       if (event.type === 'user' && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+        const call = appCalls.get(block.tool_use_id);
+        if (call) {
+          const result = proxyResult(block);
+          if (call.result && !Bun.deepEquals(call.result, result)) throw new Error('Conflicting Claude T3 tool result');
+          call.result = result;
+        }
         const agent = agents.get(block.tool_use_id);
         if (agent) {
           const metadata = object(event.tool_use_result);
@@ -266,7 +300,11 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
     }
     skills.push({ name: tool.input, path, sha256: createHash('sha256').update(content).digest('hex'), toolUseId: tool.id });
   }
+  const appTools = [...appCalls.values()].map(call => {
+    if (!call.result) throw new Error('Missing Claude T3 tool result');
+    return { ...call, result: call.result };
+  });
   return { session: { harness: 'claude', exitCode: 0, started: expected.started, skills: skills.map(skill => skill.name), commands,
-    commandAttempts: [...tools.values()].filter(tool => tool.name === 'Bash').map(tool => tool.input), ...(nativeAgents.length ? { nativeAgents } : {}) },
+    commandAttempts: [...tools.values()].filter(tool => tool.name === 'Bash').map(tool => tool.input), ...(nativeAgents.length ? { nativeAgents } : {}), ...(appTools.length ? { appTools } : {}) },
     sessionId, cwd, pluginRoot, cliVersion, hooks, skills, raw: text };
 }

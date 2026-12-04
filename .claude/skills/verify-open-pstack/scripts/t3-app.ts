@@ -9,7 +9,8 @@ import { parseCodexAppEvidence } from './codex-app-evidence.ts';
 import { parseSession } from './harness.ts';
 import { removeCodexHome } from './isolation.ts';
 import type { NativeWritePolicy } from './command-policy.ts';
-import type { SessionRecord } from './types.ts';
+import type { AppRouteEvidence, SessionRecord } from './types.ts';
+import type { AppRoute, KimiRunner } from '../features/recipes.ts';
 
 export interface T3Config {
   parentThreadId: string;
@@ -18,6 +19,7 @@ export interface T3Config {
   codexProviderId: string;
   codexModel: string;
   runnerClaudeModel: string;
+  kimiRunner?: KimiRunner;
   verifyClaudeProviderId: string;
   verifyCodexProviderId: string;
   launcherDirectory: string;
@@ -27,6 +29,7 @@ export interface T3Config {
 export interface AppCase {
   harness: 'claude' | 'codex';
   projectSkill?: boolean;
+  kimiTarget?: AppRoute;
   pluginRoot: string;
   workspace: string;
   fixture: string;
@@ -43,13 +46,13 @@ interface AppRequest {
   id: string;
   parentThreadId: string;
   target: { providerInstanceId: string; model: string };
-  runnerTarget?: { providerInstanceId: string; model: string };
+  runnerTarget?: AppRoute;
+  kimiTarget?: AppRoute;
   task: string;
   responsePath: string;
 }
 type JsonObject = Record<string, any>;
 type Driver = 'claude' | 'codex';
-export interface AppRouteEvidence { providerInstanceId: string; model: string; efforts: string[] }
 export function t3Config(value: unknown): T3Config {
   if (!value || typeof value !== 'object') throw new Error('T3 configuration must be an object');
   const config = value as Record<string, unknown>;
@@ -59,6 +62,16 @@ export function t3Config(value: unknown): T3Config {
   for (const key of ['launcherDirectory', 'settingsPath', 'logsDirectory']) if (!isAbsolute(config[key] as string)) throw new Error(`T3 ${key} must be absolute`);
   const ids = [config.baseProviderId, config.codexProviderId, config.verifyClaudeProviderId, config.verifyCodexProviderId];
   if (new Set(ids).size !== ids.length) throw new Error('T3 verification instances must differ from the daily providers and from each other');
+  if (config.kimiRunner !== undefined) {
+    const kimi = config.kimiRunner;
+    if (!kimi || typeof kimi !== 'object' || !('providerInstanceId' in kimi) || typeof kimi.providerInstanceId !== 'string'
+      || !/^[a-zA-Z0-9_-]+$/.test(kimi.providerInstanceId) || ids.includes(kimi.providerInstanceId)
+      || !('model' in kimi) || typeof kimi.model !== 'string' || !/^kimi-[A-Za-z0-9._-]+$/.test(kimi.model)
+      || !('effort' in kimi) || typeof kimi.effort !== 'string' || !['default', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(kimi.effort)
+      || 'serviceTier' in kimi && (typeof kimi.serviceTier !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(kimi.serviceTier))) {
+      throw new Error('kimiRunner must select a separate existing proxy instance, exact Kimi model, requested effort and optional serviceTier');
+    }
+  }
   return config as unknown as T3Config;
 }
 
@@ -120,8 +133,10 @@ export function validateAppReply(request: AppRequest, reply: JsonObject, started
 export function capabilityRoutes(request: AppRequest, reply: JsonObject, started: number): AppRouteEvidence[] {
   const receipt = reply.capabilities, catalog = receipt?.result;
   const run = reply.activity?.recentRuns?.find((r: JsonObject) => r.runId === reply.status?.childRunId);
-  const at = Date.parse(receipt?.capturedAt);
-  if (!(at >= started && at <= Date.parse(run?.requestedAt)) || catalog?.parentThreadId !== request.parentThreadId) throw new Error('Missing fresh coordinating-parent capability receipt');
+  const at = Date.parse(receipt?.capturedAt), requestedAt = Date.parse(run?.requestedAt);
+  if (!(Number.isFinite(at) && at <= requestedAt && requestedAt >= started) || catalog?.parentThreadId !== request.parentThreadId) {
+    throw new Error('Missing coordinating-parent capability receipt before a fresh child run');
+  }
   const routes: AppRouteEvidence[] = [];
   for (const target of [request.target, ...request.runnerTarget ? [request.runnerTarget] : []]) {
     const provider = catalog.providers?.find((p: JsonObject) => p.providerInstanceId === target.providerInstanceId);
@@ -132,6 +147,16 @@ export function capabilityRoutes(request: AppRequest, reply: JsonObject, started
       const effort = selected.options?.find((o: JsonObject) => o.id === 'effort');
       routes.push({ providerInstanceId: target.providerInstanceId, model: selected.id, efforts: Array.isArray(effort?.values) ? effort.values.filter((v: unknown): v is string => typeof v === 'string') : [] });
     }
+  }
+  if (request.kimiTarget) {
+    const { providerInstanceId, model } = request.kimiTarget;
+    const provider = catalog.providers?.find((p: JsonObject) => p.providerInstanceId === providerInstanceId);
+    const selected = provider?.models?.find((m: JsonObject) => m.id === model);
+    if (provider?.driverKind !== 'codex' || provider.canRunChildTask !== true || provider.canRunCrossProviderChildTask !== true
+      || !Array.isArray(provider.constraints) || provider.constraints.length || !Array.isArray(selected?.options)) {
+      throw new Error('Selected Kimi route is absent from the live coordinating-parent capability catalog');
+    }
+    routes.push({ providerInstanceId, model, efforts: [], options: selected.options });
   }
   return routes;
 }
@@ -220,6 +245,8 @@ export class T3App {
   get runnerRoute(): { providerInstanceId: string; model: string } {
     return { providerInstanceId: this.config.verifyClaudeProviderId, model: this.config.runnerClaudeModel };
   }
+
+  get kimiRunner(): KimiRunner | undefined { return this.config.kimiRunner; }
 
   get settingsPath(): string { return this.config.settingsPath; }
 
@@ -416,7 +443,7 @@ export class T3App {
     const responsePath = join(directory, `${id}.response.json`);
     const request: AppRequest = { id, parentThreadId: this.config.parentThreadId,
       target: { providerInstanceId: providerId, model: c.harness === 'claude' ? this.config.model : this.config.codexModel }, responsePath,
-      ...(c.harness === 'codex' ? { runnerTarget: this.runnerRoute } : {}),
+      ...(c.kimiTarget ? { kimiTarget: c.kimiTarget } : c.harness === 'codex' ? { runnerTarget: this.runnerRoute } : {}),
       task: `${c.prompt}\n\nThis is a live verification case. ${c.harness === 'claude' ? 'Invoke named skills with the native Skill tool, never substitute a filesystem read.' : 'Use the natively discovered candidate skill.'} T3's starting directory is inherited; use the absolute fixture paths in this request. Do not publish or change remote state. Case identity: ${id}.` };
     await mkdir(directory, { recursive: true, mode: 0o700 });
     await writeFile(receipts, '', { flag: 'a', mode: 0o600 });
@@ -425,7 +452,7 @@ export class T3App {
     this.armed = true;
     await this.retainState();
     try {
-      await this.writeLauncher('claude', { real: this.passThrough.claude, env, args: claudeArgs, receipt: { path: receipts, label: `${id} claude` } });
+      if (c.harness === 'claude' || !c.kimiTarget) await this.writeLauncher('claude', { real: this.passThrough.claude, env, args: claudeArgs, receipt: { path: receipts, label: `${id} claude` } });
       if (c.harness === 'codex') await this.writeLauncher('codex', { real: this.passThrough.codex, env, receipt: { path: receipts, label: `${id} codex` } });
       this.pending = id;
       await this.retainState();
@@ -447,18 +474,18 @@ export class T3App {
     const launches = (await readFile(receipts, 'utf8')).split('\n').filter(line => line.startsWith(`${id} `) || (c.harness === 'codex' && / codex \d+$/.test(line)));
     await writeFile(caseLaunches, launches.map(line => line + '\n').join(''), { flag: 'wx', mode: 0o600 });
     if (reply.status.status !== 'completed') throw new Error(`T3 task ended ${reply.status.status}; terminal receipt retained`);
-    if (!launches.some(line => line.startsWith(`${id} claude `))) throw new Error("No Claude CLI started through this case's launcher");
+    if ((c.harness === 'claude' || !c.kimiTarget) && !launches.some(line => line.startsWith(`${id} claude `))) throw new Error("No Claude CLI started through this case's launcher");
     if (c.harness === 'codex' && !launches.some(line => / codex \d+$/.test(line))) throw new Error("No Codex app-server started through this run's launcher; an app-server from before this run may still serve the verification instance");
     const routes = capabilityRoutes(request, reply, c.started);
     const evidence = [raw, binding, caseLaunches];
     if (c.harness === 'claude') {
       validateClaudeLaunch(collected.native, collected.launches, request.target.model, this.launcher('claude'));
       validateClaudePrompt(collected.prompts, request.task);
-      const native = await parseClaudeEvidence(collected.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, started: c.started, model: request.target.model, writePolicy: c.writePolicy });
+      const native = await parseClaudeEvidence(collected.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, started: c.started, model: request.target.model, writePolicy: c.writePolicy, allowT3Proxy: c.kimiTarget !== undefined });
       if (native.cliVersion !== c.cliVersion.split(/\s/)[0]) throw new Error('Claude native CLI version changed since candidate preparation');
-      return { evidence, record: { ...parseSession('claude', collected.native, 0, c.started), skills: native.session.skills, commands: native.session.commands } };
+      return { evidence, record: { ...parseSession('claude', collected.native, 0, c.started), skills: native.session.skills, commands: native.session.commands, appTools: native.session.appTools, appRoutes: routes } };
     }
-    evidence.push(...await this.claudeChild(collected.native, routes, c));
+    if (!c.kimiTarget) evidence.push(...await this.claudeChild(collected.native, routes, c));
     const native = await parseCodexAppEvidence(collected.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, codexHome: c.env.CODEX_HOME!, started: c.started,
       prompt: request.task, model: request.target.model, writePolicy: c.writePolicy }).catch((error: Error) => {
       if (!error.message.includes('escaped isolated candidate')) throw error;
@@ -468,4 +495,4 @@ export class T3App {
   }
 }
 
-export type AppTransport = Pick<T3App, 'prepare' | 'record' | 'cleanup' | 'runnerRoute' | 'settingsPath' | 'claudeBinaryPath' | 'liveCodexServers' | 'keepCodexHomes'>;
+export type AppTransport = Pick<T3App, 'prepare' | 'record' | 'cleanup' | 'runnerRoute' | 'settingsPath' | 'claudeBinaryPath' | 'liveCodexServers' | 'keepCodexHomes'> & { readonly kimiRunner?: KimiRunner };

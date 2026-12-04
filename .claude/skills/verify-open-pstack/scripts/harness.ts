@@ -12,7 +12,7 @@ import type { AppTransport } from './t3-app.ts';
 import { publishable } from './verify.ts';
 import { type Driver, type Harness, type Installation, type Observation, type Receipt, type SessionRecord } from './types.ts';
 
-const setupFeature = (feature: string): boolean => feature === 'setup' || feature === 'skill-invocation:setup-pstack';
+const setupFeature = (feature: string): boolean => feature === 'setup' || feature === 'kimi-cliproxy' || feature === 'skill-invocation:setup-pstack';
 export function launch(options: { cwd: string; addDirs: string[]; codexSandbox?: 'danger-full-access' }): string[] {
   return ['codex', 'exec', '--json', '--skip-git-repo-check', '--dangerously-bypass-hook-trust', '-c', 'approval_policy="never"',
     '--sandbox', options.codexSandbox ?? 'workspace-write', '--cd', options.cwd, ...options.addDirs.flatMap(dir => ['--add-dir', dir]), '-'];
@@ -107,6 +107,9 @@ export class MacDriver implements Driver {
     const harnesses = requiredHarnesses(receipt);
     assertNativeConsumers(harnesses, this.app !== undefined);
     if (!this.app && requiredFeatures(receipt, 'codex').includes('runner')) throw new Error('unsupported-native-consumer:claude-app: the Codex runner feature verifies the T3 Claude Agent route and needs --t3-app');
+    if (harnesses.some(harness => requiredFeatures(receipt, harness).includes('kimi-cliproxy')) && !this.app?.kimiRunner) {
+      throw new Error('The selected Kimi route needs --t3-app with kimiRunner');
+    }
     await doctor(receipt.artifactRoot, this.run, process.platform, false, harnesses, harnesses.includes('claude') ? await this.app!.claudeBinaryPath() : undefined);
   }
   async prepare(receipt: Receipt): Promise<Installation[]> {
@@ -172,7 +175,7 @@ export class MacDriver implements Driver {
     assertNativeConsumers(receipt.installations.map(installation => installation.harness), this.app !== undefined);
     const plans = receipt.installations.map(installation => ({ installation,
       features: requiredFeatures(receipt, installation.harness).sort((a, b) => Number(setupFeature(a)) - Number(setupFeature(b)))
-        .map(feature => ({ feature, cases: recipe(feature, installation.harness, this.routes, this.app?.runnerRoute) })) }));
+        .map(feature => ({ feature, cases: recipe(feature, installation.harness, this.routes, this.app?.runnerRoute, this.app?.kimiRunner) })) }));
     const observations: Observation[] = [];
     const writePolicy = this.daily?.paths ?? dailyStatePaths(this.app?.settingsPath);
     for (const { installation, features } of plans) {
@@ -194,7 +197,7 @@ export class MacDriver implements Driver {
               const rolloutCopy = join(records, `${c.id}.rollout.jsonl`), started = Date.now();
               const appCase = harness === 'claude' || c.id.startsWith('app-route-');
               const app = appCase ? await this.app!.record({ harness, projectSkill: feature === 'project-skill', pluginRoot: installation.location, workspace, fixture: dir,
-                prompt: c.prompt(fixture), env, stdout, stderr, started, cliVersion: installation.cliVersion, writePolicy }) : undefined;
+                prompt: c.prompt(fixture), env, stdout, stderr, started, cliVersion: installation.cliVersion, writePolicy, kimiTarget: c.runnerTarget }) : undefined;
               const exitCode = app ? 0 : await this.record(launch({ cwd, addDirs: cwd === dir ? [] : [dir], codexSandbox: c.codexSandbox }), { cwd, env, input: c.prompt(fixture), stdout, stderr });
               evidence.push(stdout, ...(await stat(stderr)).size ? [stderr] : [], ...app?.evidence ?? []);
               let record: SessionRecord, result;
@@ -224,6 +227,7 @@ export class MacDriver implements Driver {
         const passed = `passed: ${assertions.join(' ')}`;
         observations.push({ harness, feature, reviewer: 'recipe', assertions,
           surface: harness === 'claude' ? 'T3 Claude app child with the exact candidate plugin and native session evidence'
+            : feature === 'kimi-cliproxy' ? 'T3 app parent with the candidate installation and selected Kimi CLIProxy setup checks'
             : cases.some(c => c.id.startsWith('app-route-')) ? 'T3 Codex app parent with the run-owned candidate installation and native Claude dispatch'
             : 'codex exec --json with the run-owned candidate installation',
           action: `recipe ${feature}: ${cases.map(c => c.id).join(', ')}`,
