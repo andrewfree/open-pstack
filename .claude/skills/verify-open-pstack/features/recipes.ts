@@ -444,6 +444,14 @@ function kimiOptions(raw: unknown, selection: KimiRunner): Record<string, string
   return { reasoningEffort, serviceTier };
 }
 
+function invokesKimi(command: string): boolean {
+  const wrapped = /^\s*(?:\S*\/)?(?:bash|zsh|sh)\s+-l?c\s+'([\s\S]*)'\s*$/.exec(command)?.[1];
+  const script = wrapped?.replaceAll("'\\''", "'") ?? command;
+  const statements = script.match(/(?:\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|[^'"\\;&|()\n])+/g) ?? [];
+  const invocation = /^\s*(?:(?:command(?:\s+-[pvV])?|(?:which|type)(?:\s+-[a-zA-Z]+)*)\s+)?(?:"(?:[^"]*\/)?kimi"|'(?:[^']*\/)?kimi'|(?:[^\s'"<>=]*\/)?kimi)(?=$|[\s<>])/;
+  return statements.some(statement => invocation.test(statement));
+}
+
 function kimiSetup(selection?: KimiRunner): Case[] {
   const lane = (f: Fixture) => join(f.dir, 'kimi-app-lane.json');
   const output = (f: Fixture) => join(f.dir, 'kimi-app-output.md');
@@ -459,7 +467,7 @@ function kimiSetup(selection?: KimiRunner): Case[] {
     if (!selection) throw new Error('Missing selected Kimi route');
     loaded(record, 'pstack:setup-pstack');
     const commands = [...record.commands, ...record.tools.flatMap(tool => typeof tool.input.command === 'string' ? [tool.input.command] : [])];
-    if (commands.some(command => /\bpstack-runner\b|(?:^|[;&|\s])(?:[^\s;&|]*\/)?kimi(?=$|[\s;&|])|\/\.kimi(?:\b|\/)/.test(command))) {
+    if (commands.some(command => /\bpstack-runner\b|\/\.kimi(?:\b|\/)/.test(command) || invokesKimi(command))) {
       throw new Error('app-route-external-fallback');
     }
     const calls = record.appTools ?? [];

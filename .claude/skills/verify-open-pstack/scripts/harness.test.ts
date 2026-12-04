@@ -247,7 +247,7 @@ describe('isolated harness boundaries', () => {
   });
   test.each([
     ['claude', 'setup', false], ['claude', 'setup', true], ['codex', 'setup', false], ['codex', 'setup', true],
-    ['claude', 'kimi-cliproxy', false], ['claude', 'kimi-cliproxy', true], ['codex', 'kimi-cliproxy', false],
+    ['claude', 'kimi-cliproxy', false], ['claude', 'kimi-cliproxy', true], ['codex', 'kimi-cliproxy', false], ['codex', 'kimi-cliproxy', true],
   ] as const)('%s %s interruption restores exact bytes or forbids publication (restore failure=%s)', async (harness, feature, failRestore) => {
     const root = await fixture(), home = join(root, 'state', harness), workspace = join(home, 'workspace');
     process.env.HOME = root;

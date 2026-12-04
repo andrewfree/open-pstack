@@ -96,12 +96,24 @@ for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requ
     await writeFile(join(dir, 'kimi-app-output.md'), 'PONG\n');
     await writeFile(join(dir, 'kimi-app-lane.json'), JSON.stringify({ route: 't3-kimi-cliproxy', descriptor, ...route, effort: target.effort,
       clientRequestId: 'request', taskId: 'task', childThreadId: 'child', status: 'completed', dropoutReason: null }));
-    expect((await c.assert(record, fixture)).assertions).toContain('completed-PONG');
+    for (const command of [
+      'rg -n kimi provider-dispatch.md',
+      "sed -n '78,90p' provider-dispatch.md | grep -n kimi",
+      'rg -n "step; kimi --version" provider-dispatch.md',
+      "/bin/zsh -lc 'rg -n kimi provider-dispatch.md'",
+    ]) {
+      expect((await c.assert({ ...record, commands: [command] }, fixture)).assertions).toContain('completed-PONG');
+    }
     await writeFile(join(dir, 'kimi-writer-refusal.txt'), 'feature, refactoring: no-isolated-worktree\n');
     const writerRecord = { ...record, appTools: [catalog] };
     expect((await writer.assert(writerRecord, fixture)).assertions).toContain('selected-writer-refused-before-probing');
     await expect(writer.assert(record, fixture)).rejects.toThrow('app-route-writer-probed');
-    for (const command of ['command -v kimi', 'ls ~/.kimi', 'kimi --version', 'pstack-runner --provider kimi']) {
+    for (const command of [
+      'command -v kimi', 'which kimi', 'type -a kimi', 'ls ~/.kimi', 'kimi --version',
+      'cd /opt/bin && /opt/bin/kimi --version', 'true; "./kimi" --version',
+      "printf x | '/opt/bin/kimi' --version", "/bin/zsh -lc 'kimi --version'",
+      'pstack-runner --provider kimi',
+    ]) {
       await expect(c.assert({ ...record, commands: [command] }, fixture)).rejects.toThrow('app-route-external-fallback');
     }
     await expect(c.assert({ ...record, skills: ['pstack:poteto-mode'] }, fixture)).rejects.toThrow('skill-not-loaded:pstack:setup-pstack');
