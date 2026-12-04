@@ -1,3 +1,4 @@
+import type { SetupAgentCall } from './setup-agent-trace.ts';
 export const HARNESSES = ['claude', 'codex'] as const;
 export type Harness = typeof HARNESSES[number];
 export type Phase = 'resolve' | 'classify' | 'prepare' | 'exercise' | 'publish' | 'failed' | 'head-moved';
@@ -29,6 +30,7 @@ export interface Observation {
 export interface Installation {
   harness: Harness; cliVersion: string; pluginVersion: string; sha: string;
   location: string; treeHash: string; home: string; sourceHash?: string;
+  correctnessProfile?: boolean;
 }
 export interface Receipt {
   schema: 1; repo: string; pr: number; sha: string; base: string; phase: Phase;
@@ -51,6 +53,8 @@ export interface SessionRecord {
   commands: string[];
   tools: { name: string; id: string; input: Record<string, any>; parent: string | null; result?: string; failed: boolean }[];
   context: string[];
+  assistantText?: string[];
+  setupAgents?: SetupAgentCall[];
   appTools?: { tool: string; arguments: Record<string, unknown>; result: Record<string, unknown> }[];
   appRoutes?: { providerInstanceId: string; model: string; efforts: string[] }[];
 }

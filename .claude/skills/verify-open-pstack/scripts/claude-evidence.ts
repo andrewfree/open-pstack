@@ -1,3 +1,4 @@
+import type { SetupAgentCall } from './setup-agent-trace.ts';
 import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, sep } from 'node:path';
@@ -215,7 +216,7 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
       }
     }
   }
-  const nativeAgents: NativeAgent[] = [];
+  const nativeAgents: NativeAgent[] = [], setupAgents: SetupAgentCall[] = [];
   for (const [id, agent] of agents) {
     const result = agent.result;
     if (!result) throw new Error('Missing Claude Agent result');
@@ -247,8 +248,15 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
         if (message.model !== undefined && message.model !== result.model) throw new Error('Claude nested agent model differs from result');
       }
     }
-    nativeAgents.push({ subagentType: agent.subagentType, model: result.model, completed: result.completed, output: result.output,
-      ...await agentDefinition(agent.subagentType, pluginRoot) });
+    const definition = await agentDefinition(agent.subagentType, pluginRoot);
+    nativeAgents.push({ subagentType: agent.subagentType, model: result.model, completed: result.completed, output: result.output, ...definition });
+    const input = object(JSON.parse(agent.signature)), effort = definition.declaredEffort;
+    if (input.run_in_background === false && input.model === undefined && typeof input.prompt === 'string' && effort) {
+      const model = agent.subagentType === `pstack:pstack-opus-${effort}` && /^claude-opus-/.test(result.model) ? 'opus' : result.model;
+      const expected = agent.subagentType === `pstack:pstack-${model.replace(/^claude-/, '')}-${effort}`;
+      if (expected) setupAgents.push({ prompt: input.prompt, model, effort, started: agent.index,
+        completed: result.completed && !result.async ? { at: result.index, output: result.output } : undefined });
+    }
   }
   const skills: ClaudeSkillEvidence[] = [], commands: string[] = [];
   for (const tool of tools.values()) {
@@ -267,6 +275,6 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
     skills.push({ name: tool.input, path, sha256: createHash('sha256').update(content).digest('hex'), toolUseId: tool.id });
   }
   return { session: { harness: 'claude', exitCode: 0, started: expected.started, skills: skills.map(skill => skill.name), commands,
-    commandAttempts: [...tools.values()].filter(tool => tool.name === 'Bash').map(tool => tool.input), ...(nativeAgents.length ? { nativeAgents } : {}) },
+    commandAttempts: [...tools.values()].filter(tool => tool.name === 'Bash').map(tool => tool.input), ...(nativeAgents.length ? { nativeAgents } : {}), ...(setupAgents.length ? { setupAgents } : {}) },
     sessionId, cwd, pluginRoot, cliVersion, hooks, skills, raw: text };
 }
