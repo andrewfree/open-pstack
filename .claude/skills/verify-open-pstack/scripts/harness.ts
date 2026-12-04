@@ -12,7 +12,7 @@ import type { AppTransport } from './t3-app.ts';
 import { publishable } from './verify.ts';
 import { type Driver, type Harness, type Installation, type Observation, type Receipt, type SessionRecord } from './types.ts';
 
-const setupFeature = (feature: string): boolean => feature === 'setup' || feature === 'skill-invocation:setup-pstack';
+const setupFeature = (feature: string): boolean => feature === 'setup' || feature === 'kimi-cliproxy' || feature === 'skill-invocation:setup-pstack';
 export function launch(options: { cwd: string; addDirs: string[]; codexSandbox?: 'danger-full-access' }): string[] {
   return ['codex', 'exec', '--json', '--skip-git-repo-check', '--dangerously-bypass-hook-trust', '-c', 'approval_policy="never"',
     '--sandbox', options.codexSandbox ?? 'workspace-write', '--cd', options.cwd, ...options.addDirs.flatMap(dir => ['--add-dir', dir]), '-'];
