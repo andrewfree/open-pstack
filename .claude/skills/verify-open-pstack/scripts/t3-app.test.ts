@@ -627,10 +627,12 @@ test('standalone binary preflight releases recovery ownership on success and fai
   const a = await poolApp();
   expect(await a.app.claudeBinaryPath()).toBe('/usr/bin/true');
   expect(await readdir(a.launcherDirectory)).not.toContain('lock.json');
+  for (const binary of ['claude', 'codex']) expect(await Bun.spawn([join(a.launcherDirectory, binary)], { stderr: 'ignore' }).exited).toBe(0);
   const settings = await json(a.settingsPath); settings.providerInstances.verify_claude.environment = [];
   await writeFile(a.settingsPath, JSON.stringify(settings));
   await expect(a.app.claudeBinaryPath()).rejects.toThrow('Claude pool');
   expect(await readdir(a.launcherDirectory)).not.toContain('lock.json');
+  for (const binary of ['claude', 'codex']) expect(await Bun.spawn([join(a.launcherDirectory, binary)], { stderr: 'ignore' }).exited).toBe(78);
 });
 test('a Codex app-server still running from a run keeps the next run out, and its kept home is removed once it exits', async () => {
   const a = await preparedApp(), saved = process.env.CODEX_HOME;

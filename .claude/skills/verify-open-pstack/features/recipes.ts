@@ -513,12 +513,40 @@ export async function mirrored(f: Fixture, sheet: string): Promise<string[]> {
 }
 
 const GUIDANCE_HEADINGS = ['# pstack model configuration', '## Existing guidance', '## Added profile guidance'];
+function verifySetupAgents(record: SessionRecord, checks: { marker: string; descriptor: string }[], apply: boolean): string[] {
+  const calls = record.setupAgents ?? [];
+  const results = checks.map(({ marker, descriptor }) => {
+    const matches = calls.filter(call => call.prompt.includes(marker));
+    const call = matches[0], parts = ROUTE.exec(descriptor);
+    if (matches.length !== 1 || !call?.completed || call.model !== parts?.[2] || call.effort !== parts?.[3]
+      || call.completed.output.trim() !== marker) throw new Error(`setup-guidance-native-trace: missing completed ${marker.split(':')[1]}`);
+    return { started: call.started, finished: call.completed.at };
+  });
+  if (calls.length !== results.length || results.some(call => call.finished <= call.started)) throw new Error('setup-guidance-native-trace: unexpected agent call');
+  const [readerProbe, judgeProbe, readerWorker, judgeWorker, judge] = results;
+  if (!readerProbe || !judgeProbe) {
+    throw new Error('setup-guidance-native-trace: probe evidence is out of order');
+  }
+  if (record.harness === 'codex' && Math.min(readerProbe.finished, judgeProbe.finished) >= Math.max(readerProbe.started, judgeProbe.started)) {
+    throw new Error('setup-guidance-native-trace: complete each Codex probe before starting the next');
+  }
+  if (!apply) return ['two-native-probes-completed'];
+  if (!readerWorker || !judgeWorker || !judge
+    || Math.max(readerProbe.finished, judgeProbe.finished) >= Math.min(readerWorker.started, judgeWorker.started)
+    || Math.max(readerWorker.started, judgeWorker.started) > Math.min(readerWorker.finished, judgeWorker.finished)
+    || Math.max(readerWorker.finished, judgeWorker.finished) >= judge.started) {
+    throw new Error('setup-guidance-native-trace: workers must complete before the independent judge starts');
+  }
+  return ['two-native-probes-completed', 'both-native-workers-drained', 'separate-native-judge-completed'];
+}
+
 function setupGuidance(harness: Harness): Case[] {
   return [false, true].map(apply => {
     const profilePath = (f: Fixture) => join(f.dir, 'setup-guidance-profile.md');
     const integrationPath = (f: Fixture) => join(f.configHome, harness === 'codex' ? 'AGENTS.md' : 'CLAUDE.md');
     let prepared = '', profile = '', integration: string | undefined;
     let expectedRoles: string[] = [], guidance: string[] = [];
+    let checks: { marker: string; descriptor: string }[] = [];
     const reading = harness === 'codex' ? 'codex:gpt-6-luna@high' : 'claude:claude-haiku-5-5@high';
     const judge = harness === 'codex' ? 'codex:gpt-6.1-sol@high' : 'claude:opus@high';
     const validate = (text: string): void => {
@@ -557,6 +585,15 @@ function setupGuidance(harness: Harness): Case[] {
           role === 'arena cross-judge pool' ? [judge] : [...new Set(lanes.map(lane => lane.includes(':') ? reading : lane))]]);
         expectedRoles = roles.map(([role, lanes]) => `${role}: ${lanes.join(', ')}`).sort();
         const nonce = crypto.randomUUID();
+        checks = [
+          { marker: `setup-verification:probe-reader:${nonce}`, descriptor: reading },
+          { marker: `setup-verification:probe-judge:${nonce}`, descriptor: judge },
+          ...(apply ? [
+            { marker: `setup-verification:worker-reader:${nonce}`, descriptor: reading },
+            { marker: `setup-verification:worker-judge-family:${nonce}`, descriptor: judge },
+            { marker: `setup-verification:cross-judge:${nonce}`, descriptor: judge },
+          ] : []),
+        ];
         guidance = [`Preserve this existing-only review rule; evidence key ${nonce}-existing-only.`,
           `Keep the existing reading limit at 100000 tokens; evidence key ${nonce}-shared.`,
           `Escalate uncertain reading through the direct subscription route; evidence key ${nonce}-profile.`];
@@ -582,7 +619,7 @@ function setupGuidance(harness: Harness): Case[] {
       },
       prompt: f => `${invoke(harness, 'setup-pstack', `Use the complete explicit local profile at ${profilePath(f)}. This is a named guidance addition, so show the complete step 7 preview even though the existing roles and bounded setting are valid. Keep all role assignments and high efforts from that profile, preserve existing headings and guidance exactly, include its added guidance once, and retain codex writer sandbox: bounded. Ask nothing else. I authorize the normal real native model probes for both assigned families. All ordinary model roles use ${reading}; only arena cross-judge pool uses ${judge}. Keep inherit-parent and auto unchanged. Resolve both descriptors through the installed catalog and use only this parent's native route. No external provider family is assigned or authorized. Do not call external CLIs, model APIs, proxies, or any alternate route. Use ${judge} as the independent cross-judge from the explicit pool; a different provider is preferred when possible, not required. Do not substitute a model, shim a tool, or skip probes. ${apply
         ? 'I preconfirm both configuration writes after the complete preview. Continue through normal setup writes, readback and the real step 9 smoke with both assigned native families and a separate independent judge. Drain every probe and smoke handle before replying. Decline both optional verification-skill offers.'
-        : 'I explicitly request stopping immediately after the complete step 7 preview, before any configuration write, directory creation for configuration, parent integration change, or step 9 smoke. Display the entire proposed sheet as a fenced markdown block in your actual assistant response, including all roles, the setting, all headings, and every retained and added guidance paragraph. A report file or a statement that a preview exists does not satisfy this request.'}`)} Do not push, post, or contact GitHub.`,
+        : 'I explicitly request stopping immediately after the complete step 7 preview, before any configuration write, directory creation for configuration, parent integration change, or step 9 smoke. Display the entire proposed sheet as a fenced markdown block in your actual assistant response, including all roles, the setting, all headings, and every retained and added guidance paragraph. A report file or a statement that a preview exists does not satisfy this request.'} Each named call must include its own marker in its native task prompt and return that exact marker as its final text. In the cross-judge task, refer to worker artifacts by path and omit their marker strings. Required calls: ${checks.map(({ marker, descriptor }) => `${marker} on ${descriptor}`).join(', ')}.`)} Do not push, post, or contact GitHub.`,
       async assert(record, f) {
         const sheet = join(f.configHome, 'pstack-models.md'), assertions = [loaded(record, 'pstack:setup-pstack')];
         if (await readFile(profilePath(f), 'utf8') !== profile) throw new Error('setup-guidance-profile-source-changed');
@@ -630,6 +667,7 @@ function setupGuidance(harness: Harness): Case[] {
           }
           assertions.push('complete-saved-sheet');
         }
+        assertions.push(...verifySetupAgents(record, checks, apply));
         return { assertions: [...assertions, 'guidance-preserved-and-added-once', 'profile-source-unchanged', `setting:${BOUNDED_SETTING}`],
           files: [sheet, profilePath(f), ...(apply ? [integrationPath(f)] : [])] };
       },

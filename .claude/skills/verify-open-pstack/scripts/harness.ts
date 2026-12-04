@@ -1,3 +1,4 @@
+import { codexSetupAgents } from './setup-agent-trace.ts';
 import { copyFile, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { recipe, type Fixture } from '../features/recipes.ts';
@@ -55,7 +56,7 @@ export function parseSession(harness: Harness, text: string, exitCode: number, s
   const tools = items.filter(i => i.type === 'command_execution' && typeof i.command === 'string').map(i => ({ name: 'command', id: String(i.id),
     input: { command: i.command as string }, result: typeof i.aggregated_output === 'string' ? i.aggregated_output : undefined, parent: null, failed: i.exit_code !== 0 }));
   const assistantText = items.filter(i => i.type === 'agent_message' && typeof i.text === 'string').map(i => i.text as string);
-  return { harness, exitCode, started, skills, commands, tools, context, assistantText };
+  return { harness, exitCode, started, skills, commands, tools, context, assistantText, setupAgents: codexSetupAgents(rollout) };
 }
 export async function codexInstallation(output: string, home: string, expected: string): Promise<string> {
   const result = JSON.parse(output);

@@ -269,6 +269,11 @@ export class T3App {
       await this.lockLaunchers();
       const providers = await this.providers(), binary = this.dailyBinary(providers, 'claude');
       await this.claudePool(providers);
+      if (!held) {
+        this.passThrough = await this.passThroughTargets(providers);
+        await this.refuseLiveServers();
+        await this.disarm();
+      }
       return binary;
     } catch (error) { failure = error; throw error; }
     finally {
@@ -548,7 +553,7 @@ export class T3App {
       validateClaudePrompt(collected.prompts, request.task);
       const native = await parseClaudeEvidence(collected.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, started: c.started, model: request.target.model, writePolicy: c.writePolicy });
       if (native.cliVersion !== c.cliVersion.split(/\s/)[0]) throw new Error('Claude native CLI version changed since candidate preparation');
-      return { evidence, record: { ...parseSession('claude', collected.native, 0, c.started), skills: native.session.skills, commands: native.session.commands } };
+      return { evidence, record: { ...parseSession('claude', collected.native, 0, c.started), skills: native.session.skills, commands: native.session.commands, setupAgents: native.session.setupAgents } };
     }
     evidence.push(...await this.claudeChild(collected.native, routes, c));
     const native = await parseCodexAppEvidence(collected.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, codexHome: c.env.CODEX_HOME!, started: c.started,

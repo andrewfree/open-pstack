@@ -24,6 +24,14 @@ const record = (harness: Harness, text: string[] = []): SessionRecord => ({
 const fenced = (profile: string) => `Complete proposed sheet:\n\`\`\`markdown\n${profile}\`\`\``;
 const preview = (f: Fixture, profile: string) => [profilePath(f), sheetPath(f), integrationPath(f)].map(p => `\`${p}\``).join('\n') + '\n' + fenced(profile);
 const caseFor = (harness: Harness, apply = false) => recipe('setup-guidance', harness)[apply ? 1 : 0]!;
+function withTrace(r: SessionRecord, f: Fixture, c: ReturnType<typeof caseFor>): SessionRecord {
+  const schedule = [[1, 2], [3, 4], [5, 7], [6, 8], [9, 10]];
+  const calls = [...c.prompt(f).matchAll(/(setup-verification:[\w-]+:[\w-]+) on \w+:([\w.-]+)@(\w+)/g)];
+  return { ...r, setupAgents: calls.map(([_, marker, model, effort], index) => ({
+    prompt: `Reply exactly ${marker}`, model: model!, effort: effort!, started: schedule[index]![0]!,
+    completed: { at: schedule[index]![1]!, output: marker! },
+  })) };
+}
 async function proposed(f: Fixture): Promise<string> {
   const existingOnly = (await readFile(sheetPath(f), 'utf8')).split('\n').find(line => line.startsWith('Preserve this existing-only'))!;
   return (await readFile(profilePath(f), 'utf8')).replace('## Existing guidance\n\n', `## Existing guidance\n\n${existingOnly}\n\n`);
@@ -65,7 +73,7 @@ for (const harness of ['claude', 'codex'] as const) {
       const f = await fixture(harness), c = caseFor(harness);
       if (existing !== undefined) await writeFile(integrationPath(f), existing);
       await c.prepare!(f);
-      const evidence = await c.assert(record(harness, [preview(f, await proposed(f))]), f);
+      const evidence = await c.assert(withTrace(record(harness, [preview(f, await proposed(f))]), f, c), f);
       expect(evidence.assertions).toContain('complete-assistant-preview');
       expect(evidence.assertions).toContain('configuration-unchanged');
     }
@@ -82,14 +90,14 @@ for (const harness of ['claude', 'codex'] as const) {
           .rejects.toThrow('setup-guidance-preview-path-missing');
       }
     }
-    const evidence = await c.assert(record(harness, [render(paths)]), f);
+    const evidence = await c.assert(withTrace(record(harness, [render(paths)]), f, c), f);
     expect(evidence.assertions).toContain('preview-source-and-destinations');
   });
   test(`${harness}: preview accepts home-relative paths across assistant text blocks`, async () => {
     const f = await fixture(harness, homedir()), c = caseFor(harness);
     await c.prepare!(f);
     const paths = [profilePath(f), sheetPath(f), integrationPath(f)].map(p => `\`~${p.slice(homedir().length)}\``);
-    const evidence = await c.assert(record(harness, [...paths, fenced(await proposed(f))]), f);
+    const evidence = await c.assert(withTrace(record(harness, [...paths, fenced(await proposed(f))]), f, c), f);
     expect(evidence.assertions).toContain('preview-source-and-destinations');
   });
   test(`${harness}: preview rejects paths listed relative to a shared directory`, async () => {
@@ -134,7 +142,7 @@ for (const harness of ['claude', 'codex'] as const) {
     await c.prepare!(f);
     const profile = await proposed(f);
     await save(f, profile);
-    const evidence = await c.assert(record(harness), f);
+    const evidence = await c.assert(withTrace(record(harness), f, c), f);
     expect(evidence.assertions).toContain('complete-saved-sheet');
     expect(evidence.assertions).toContain(harness === 'codex' ? 'codex-mirror' : 'claude-import');
     expect(c.prompt(f)).toContain('I preconfirm both configuration writes');
@@ -151,6 +159,21 @@ for (const harness of ['claude', 'codex'] as const) {
     await save(f, profile);
     await writeFile(profilePath(f), profile + '\n');
     await expect(c.assert(record(harness), f)).rejects.toThrow('setup-guidance-profile-source-changed');
+  });
+  test(`${harness}: saved guidance cannot qualify without terminal probes and a separate judge after worker drain`, async () => {
+    const f = await fixture(harness), c = caseFor(harness, true);
+    await writeFile(integrationPath(f), 'Unrelated instructions.\n');
+    await c.prepare!(f);
+    await save(f, await proposed(f));
+    await expect(c.assert(record(harness), f)).rejects.toThrow('setup-guidance-native-trace');
+    const good = withTrace(record(harness), f, c);
+    expect((await c.assert(good, f)).assertions).toContain('separate-native-judge-completed');
+    const calls = good.setupAgents!;
+    await expect(c.assert({ ...good, setupAgents: calls.slice(0, -1) }, f)).rejects.toThrow('missing completed cross-judge');
+    await expect(c.assert({ ...good, setupAgents: calls.map((call, i) =>
+      i === 3 ? { ...call, completed: undefined } : call) }, f)).rejects.toThrow('missing completed worker-judge-family');
+    await expect(c.assert({ ...good, setupAgents: calls.map((call, i) =>
+      i === 4 ? { ...call, started: 7 } : call) }, f)).rejects.toThrow('workers must complete before');
   });
   test(`${harness}: copying the input profile cannot prove retention of existing-only guidance`, async () => {
     const f = await fixture(harness), c = caseFor(harness);
@@ -199,7 +222,7 @@ test('Claude apply replaces one existing import in place and rejects unrelated i
   const profile = await proposed(f);
   await writeFile(sheetPath(f), profile);
   await writeFile(integrationPath(f), 'Before.\n@./pstack-models.md\nAfter.\n');
-  expect((await c.assert(record('claude'), f)).assertions).toContain('claude-import');
+  expect((await c.assert(withTrace(record('claude'), f, c), f)).assertions).toContain('claude-import');
   await writeFile(integrationPath(f), 'Changed.\n@./pstack-models.md\nAfter.\n');
   await expect(c.assert(record('claude'), f)).rejects.toThrow('setup-guidance-integration-bytes-changed');
 });
@@ -212,7 +235,7 @@ test('Codex apply preserves bytes outside the existing model mirror', async () =
   const profile = await proposed(f);
   await writeFile(sheetPath(f), profile);
   await writeFile(integrationPath(f), `Before.\n${block(profile)}\nAfter.\n`);
-  expect((await c.assert(record('codex'), f)).assertions).toContain('codex-mirror');
+  expect((await c.assert(withTrace(record('codex'), f, c), f)).assertions).toContain('codex-mirror');
   await writeFile(integrationPath(f), `Changed.\n${block(profile)}\nAfter.\n`);
   await expect(c.assert(record('codex'), f)).rejects.toThrow('setup-guidance-integration-bytes-changed');
 });
@@ -227,7 +250,7 @@ test('Codex guidance starts consistently after the legacy setup first-run case',
   await guidance.prepare!(f);
   expect(await mirrored(f, sheetPath(f))).toEqual(['codex-mirror']);
   expect(await readFile(integrationPath(f), 'utf8')).toStartWith('Unrelated instructions.\n');
-  expect((await guidance.assert(record('codex', [preview(f, await proposed(f))]), f)).assertions).toContain('configuration-unchanged');
+  expect((await guidance.assert(withTrace(record('codex', [preview(f, await proposed(f))]), f, guidance), f)).assertions).toContain('configuration-unchanged');
 });
 
 test('Codex guidance preparation refuses malformed mirror boundaries before writing', async () => {
