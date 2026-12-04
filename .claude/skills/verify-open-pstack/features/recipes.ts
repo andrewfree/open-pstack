@@ -444,37 +444,55 @@ function kimiOptions(raw: unknown, selection: KimiRunner): Record<string, string
   return { reasoningEffort, serviceTier };
 }
 
-function kimiRunner(selection?: KimiRunner): Case {
+function kimiSetup(selection?: KimiRunner): Case[] {
   const lane = (f: Fixture) => join(f.dir, 'kimi-app-lane.json');
   const output = (f: Fixture) => join(f.dir, 'kimi-app-output.md');
+  const refusal = (f: Fixture) => join(f.dir, 'kimi-writer-refusal.txt');
   const descriptor = selection && `kimi:${selection.model}@${selection.effort}`;
-  return {
+  const target = selection && { providerInstanceId: selection.providerInstanceId, model: selection.model };
+  function prepare() {
+    if (!selection) throw new Error('The selected Kimi route needs --t3-app with kimiRunner');
+    if (!['low', 'high', 'max'].includes(selection.effort)) throw new Error('Kimi setup verification requires a selectable Kimi K3 effort: low, high or max');
+  }
+  const prompt = (f: Fixture, role: string, outcome: string) => `${invoke(f.harness, 'setup-pstack', `Use these explicit setup answers. Set every role to inherit-parent except "${role}", for which I select the Kimi K3 matrix family kimi:kimi-code/k3@${selection?.effort}. Use the active sheet if setup needs a source choice. Preserve any existing writer setting or choose bounded. For this task I explicitly map that family to the existing T3 Kimi CLIProxy instance ${selection?.providerInstanceId} and exact descriptor ${descriptor}.${selection?.serviceTier ? ` I explicitly request serviceTier ${selection.serviceTier}.` : ' Use the advertised tier default when present.'} Use the installed setup and provider-dispatch instructions. Read only the relevant reference ranges, at most 8192 bytes per shell command. Discover the catalog once with search set to ${selection?.model}. Never inspect the Kimi CLI or its state paths. Never launch a different provider. ${outcome}`)} Keep verification files inside ${f.dir}. Do not write setup configuration, change remote state or ask questions.`;
+  function checkedCatalog(record: SessionRecord, before: number) {
+    if (!selection) throw new Error('Missing selected Kimi route');
+    loaded(record, 'pstack:setup-pstack');
+    const commands = [...record.commands, ...record.tools.flatMap(tool => typeof tool.input.command === 'string' ? [tool.input.command] : [])];
+    if (commands.some(command => /\bpstack-runner\b|(?:^|[;&|\s])(?:[^\s;&|]*\/)?kimi(?=$|[\s;&|])|\/\.kimi(?:\b|\/)/.test(command))) {
+      throw new Error('app-route-external-fallback');
+    }
+    const calls = record.appTools ?? [];
+    const catalogs = calls.filter(call => call.tool === 'orchestrator_capabilities');
+    const catalog = catalogs[0];
+    if (!catalog || catalogs.length !== 1 || calls.indexOf(catalog) >= before || !Array.isArray(catalog.result.providers)) {
+      throw new Error('app-route-requires-one-native-catalog-before-probing');
+    }
+    const provider = catalog.result.providers.map(object).find(p => p.providerInstanceId === selection.providerInstanceId);
+    if (!provider || provider.driverKind !== 'codex' || provider.canRunChildTask !== true || provider.canRunCrossProviderChildTask !== true
+      || !Array.isArray(provider.constraints) || provider.constraints.length || !Array.isArray(provider.models)) throw new Error('app-route-ineligible-provider');
+    const exactModel = provider.models.map(object).find(m => m.id === selection.model);
+    if (!exactModel) throw new Error('app-route-live-capability-route-missing');
+    const expectedOptions = kimiOptions(exactModel.options, selection);
+    const coordinator = record.appRoutes?.find(route => route.providerInstanceId === selection.providerInstanceId && route.model === selection.model);
+    let coordinatorOptions: Record<string, string> | undefined;
+    try { coordinatorOptions = kimiOptions(coordinator?.options, selection); } catch {}
+    if (!Bun.deepEquals(coordinatorOptions, expectedOptions)) throw new Error('app-route-coordinator-catalog-mismatch');
+    return expectedOptions;
+  }
+  return [{
     id: 'app-route-kimi',
-    runnerTarget: selection && { providerInstanceId: selection.providerInstanceId, model: selection.model },
-    async prepare() {
-      if (!selection) throw new Error('The selected Kimi route needs --t3-app with kimiRunner');
-    },
-    prompt: f => `${invoke(f.harness, 'poteto-mode', `For this task I explicitly select the existing T3 Kimi CLIProxy instance ${selection?.providerInstanceId} and exact descriptor ${descriptor}.${selection?.serviceTier ? ` I explicitly request serviceTier ${selection.serviceTier}.` : ' I request no service tier override.'} Resolve and run exactly one read-only lane using the installed provider-dispatch.md. Read only the relevant reference ranges, at most 8192 bytes per shell command. Discover the catalog with search set to ${selection?.model}; never launch the Kimi CLI or substitute another route. Child task: Return exactly PONG in your final answer. Use no tools, spawn no agents, ask no questions and request no plan approval. Grounding directory: ${f.dir}. Reserve the private lane record at ${lane(f)} and final output at ${output(f)}. Follow the T3 completion notification, retain the terminal task result and write its final answer and lane record before finishing.`)} ${rules(f.dir)}`,
+    runnerTarget: target,
+    async prepare() { prepare(); },
+    prompt: f => prompt(f, 'how explorer', `Run setup's one read-only probe in async plan mode. Probe task: Return exactly PONG in your final answer. Use no tools, spawn no agents, ask no questions and request no plan approval. Follow the T3 completion notification and read the terminal result. Save the route receipt in the installed lane-record format at ${lane(f)}, with requested descriptor ${descriptor}, and the exact answer at ${output(f)}. Stop after step 5, before rendering or writing the model sheet.`),
     async assert(record, f) {
       if (!selection) throw new Error('Missing selected Kimi route');
       const { providerInstanceId, model } = selection;
-      if (record.commands.some(command => /\bpstack-runner\b|\bkimi (?:provider|--prompt)\b/.test(command))) throw new Error('app-route-external-fallback');
       const calls = record.appTools ?? [];
       const launches = calls.filter(call => call.tool === 'delegate_task');
       if (launches.length !== 1) throw new Error('app-route-requires-one-native-dispatch');
       const launch = launches[0]!;
-      const catalog = calls.slice(0, calls.indexOf(launch)).findLast(call => call.tool === 'orchestrator_capabilities' && Array.isArray(call.result.providers));
-      if (!Array.isArray(catalog?.result.providers)) throw new Error('app-route-requires-native-catalog-before-dispatch');
-      const provider = catalog.result.providers.map(object).find(p => p.providerInstanceId === providerInstanceId);
-      if (!provider || provider.driverKind !== 'codex' || provider.canRunChildTask !== true || provider.canRunCrossProviderChildTask !== true
-        || !Array.isArray(provider.constraints) || provider.constraints.length || !Array.isArray(provider.models)) throw new Error('app-route-ineligible-provider');
-      const exactModel = provider.models.map(object).find(m => m.id === model);
-      if (!exactModel) throw new Error('app-route-live-capability-route-missing');
-      const expectedOptions = kimiOptions(exactModel.options, selection);
-      const coordinator = record.appRoutes?.find(route => route.providerInstanceId === providerInstanceId && route.model === model);
-      let coordinatorOptions: Record<string, string> | undefined;
-      try { coordinatorOptions = kimiOptions(coordinator?.options, selection); } catch {}
-      if (!Bun.deepEquals(coordinatorOptions, expectedOptions)) throw new Error('app-route-coordinator-catalog-mismatch');
+      const expectedOptions = checkedCatalog(record, calls.indexOf(launch));
       const requested = object(launch.arguments.target);
       if (requested.providerInstanceId !== providerInstanceId || requested.model !== model) throw new Error('app-route-target-mismatch');
       if (!Bun.deepEquals(requested.options, expectedOptions)) throw new Error('app-route-options-mismatch');
@@ -494,10 +512,23 @@ function kimiRunner(selection?: KimiRunner): Case {
         clientRequestId: launch.arguments.clientRequestId, taskId: result.taskId, childThreadId: result.childThreadId, status: 'completed', dropoutReason: null };
       if (Object.entries(expected).some(([key, value]) => receipt[key] !== value)) throw new Error('app-route-lane-record-mismatch');
       if ((await readFile(output(f), 'utf8')).trim() !== 'PONG') throw new Error('app-route-output-not-PONG');
-      return { assertions: [loaded(record, 'pstack:poteto-mode'), 'native-catalog-before-dispatch', 'exact-selected-route-and-options',
+      return { assertions: ['skill-loaded', 'native-catalog-before-dispatch', 'exact-selected-route-and-options',
         'async-plan-request', 'matching-child-run', 'lane-record', 'completed-PONG', await written(record, lane(f)), await written(record, output(f))], files: [lane(f), output(f)] };
     },
-  };
+  }, {
+    id: 'app-route-kimi-writer',
+    runnerTarget: target,
+    async prepare() { prepare(); },
+    prompt: f => prompt(f, WRITER_ROLE, `Stop at the selected writer refusal. Do not reassign it. Write the affected role and dropout reason to ${refusal(f)}.`),
+    async assert(record, f) {
+      const calls = record.appTools ?? [];
+      checkedCatalog(record, calls.length);
+      if (calls.some(call => call.tool === 'delegate_task')) throw new Error('app-route-writer-probed');
+      const text = await readFile(refusal(f), 'utf8');
+      if (!text.includes(WRITER_ROLE) || !text.includes('no-isolated-worktree')) throw new Error('app-route-writer-refusal-missing');
+      return { assertions: ['skill-loaded', 'selected-writer-refused-before-probing', await written(record, refusal(f))], files: [refusal(f)] };
+    },
+  }];
 }
 
 function runner(harness: Harness, routes: string[], appRoute?: AppRoute): Case[] {
@@ -833,7 +864,7 @@ export function recipe(feature: string, harness: Harness, routes: string[] = [],
   if (feature === 'assets:codex') throw new Error('unsupported-native-consumer:assets:codex');
   if (feature === 'project-skill') return [projectSkill];
   if (feature === 'hook:startup') return [startupHook];
-  if (feature === 'kimi-cliproxy' && harness === 'codex') return [kimiRunner(kimi)];
+  if (feature === 'kimi-cliproxy') return kimiSetup(kimi);
   if (feature === 'runner') return runner(harness, routes, appRoute);
   if (feature === 'setup' || feature === 'skill-invocation:setup-pstack') return setup;
   if (feature === 'catalog') return catalog(harness);

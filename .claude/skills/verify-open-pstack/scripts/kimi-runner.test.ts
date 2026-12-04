@@ -43,6 +43,7 @@ test('setup resolves selected Kimi before external preflight and probes only the
 test('the verifier selects Kimi coverage only for relevant source and requires the selected app route', async () => {
   const registry = validateRegistry(await Bun.file(join(import.meta.dir, '../features/registry.json')).json());
   expect(classify([{ filename: 'plugins/pstack/skills/poteto-mode/references/provider-dispatch.md' }], registry).features).toContain('codex:kimi-cliproxy');
+  expect(classify([{ filename: 'plugins/pstack/skills/poteto-mode/references/provider-dispatch.md' }], registry).features).toContain('claude:kimi-cliproxy');
   expect(classify([{ filename: 'README.md' }], registry).features).not.toContain('codex:kimi-cliproxy');
   const [unconfigured] = recipe('kimi-cliproxy', 'codex');
   const fixture: Fixture = { harness: 'codex', dir: root, workspace: root, location: join(root, 'plugins/pstack'), configHome: root,
@@ -54,27 +55,27 @@ test('the coordinator binds the selected proxy independently of its verification
   const parentTarget = { providerInstanceId: 'verify-codex', model: 'verification-model' };
   const request = { id: 'case', task: 'PONG', responsePath: '/private/case', parentThreadId: 'parent', target: parentTarget, kimiTarget: route };
   const started = Date.parse('2026-12-04T01:00:00Z');
-  const capabilities = { capturedAt: '2026-12-04T01:00:01Z', result: { parentThreadId: 'parent', providers: [
-    { providerInstanceId: parentTarget.providerInstanceId, canRunChildTask: true, models: [{ id: parentTarget.model }] },
-  ] } };
-  const kimiCapabilities = { capturedAt: capabilities.capturedAt, result: { parentThreadId: 'parent', providers: [provider()] } };
-  const reply = { capabilities, kimiCapabilities, status: { childRunId: 'run' },
+  const parent = { providerInstanceId: parentTarget.providerInstanceId, canRunChildTask: true, models: [{ id: parentTarget.model }] };
+  const capabilities = { capturedAt: '2026-12-04T00:59:50Z', result: { parentThreadId: 'parent', providers: [parent, provider()] } };
+  const reply = { capabilities, status: { childRunId: 'run' },
     activity: { recentRuns: [{ runId: 'run', requestedAt: '2026-12-04T01:00:02Z' }] } };
   expect(capabilityRoutes(request, reply, started)).toEqual([
     { ...parentTarget, efforts: [] }, { ...route, efforts: [], options: [reasoningEffort] },
   ]);
-  expect(() => capabilityRoutes(request, { ...reply, kimiCapabilities: undefined }, started)).toThrow('Missing fresh');
-  kimiCapabilities.result.providers = [{ ...provider(), canRunCrossProviderChildTask: false }];
+  expect(() => capabilityRoutes(request, { ...reply, capabilities: { ...capabilities, capturedAt: '2026-12-04T01:01:00Z' } }, started)).toThrow('capability receipt');
+  expect(() => capabilityRoutes(request, { ...reply, capabilities: { ...capabilities, result: { ...capabilities.result, parentThreadId: 'other' } } }, started)).toThrow('capability receipt');
+  const ineligible = { ...provider(), canRunCrossProviderChildTask: false };
+  capabilities.result.providers = [parent, ineligible];
   expect(() => capabilityRoutes(request, reply, started)).toThrow('Selected Kimi route is absent');
 });
 
-test('the selected proxy recipe requires native proof of exact options, route and read-only completion', async () => {
+for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requires native proof of exact proxy options, read-only completion and writer refusal`, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'kimi-runner-'));
   try {
-    const fixture: Fixture = { harness: 'codex', dir, workspace: dir, location: join(root, 'plugins/pstack'), configHome: dir,
+    const fixture: Fixture = { harness, dir, workspace: dir, location: join(root, 'plugins/pstack'), configHome: dir,
       run: async () => { throw new Error('No shell dispatch expected'); } };
-    const [c] = recipe('kimi-cliproxy', 'codex', [], undefined, target);
-    if (!c) throw new Error('Missing selected proxy recipe');
+    const [c, writer] = recipe('kimi-cliproxy', harness, [], undefined, target);
+    if (!c || !writer) throw new Error('Missing selected proxy recipe');
     const launchOptions: Record<string, string> = { reasoningEffort: target.effort };
     const launchTarget = { ...route, options: launchOptions };
     const launch = { tool: 'delegate_task', arguments: { mode: 'async', interactionMode: 'plan', clientRequestId: 'request', target: launchTarget },
@@ -83,23 +84,34 @@ test('the selected proxy recipe requires native proof of exact options, route an
       status: 'completed', workState: 'result_available', hasPendingChildRuns: false, hasPendingQuestion: false, pendingApproval: null, summary: 'PONG' };
     const catalog = { tool: 'orchestrator_capabilities', arguments: { search: target.model }, result: { providers: [provider()] } };
     const coordinator = { ...route, efforts: [], options: revision().options };
-    const record: SessionRecord = { harness: 'codex', exitCode: 0, started: Date.now() - 1000, skills: ['pstack:poteto-mode'], tools: [], context: [], commands: [],
+    const record: SessionRecord = { harness, exitCode: 0, started: Date.now() - 1000, skills: ['pstack:setup-pstack'], tools: [], context: [], commands: [],
       appTools: [catalog, launch, { tool: 'task_status', arguments: { taskId: 'task' }, result: status }],
       appRoutes: [coordinator] };
     await c.prepare?.(fixture);
+    expect(c.prompt(fixture)).toContain('pstack:setup-pstack');
+    expect(c.prompt(fixture)).toContain('kimi:kimi-code/k3@high');
     expect(c.prompt(fixture)).toContain(descriptor);
+    expect(writer.prompt(fixture)).toContain('feature, refactoring');
     expect(c.prompt(fixture)).toContain(target.providerInstanceId);
     await writeFile(join(dir, 'kimi-app-output.md'), 'PONG\n');
     await writeFile(join(dir, 'kimi-app-lane.json'), JSON.stringify({ route: 't3-kimi-cliproxy', descriptor, ...route, effort: target.effort,
       clientRequestId: 'request', taskId: 'task', childThreadId: 'child', status: 'completed', dropoutReason: null }));
     expect((await c.assert(record, fixture)).assertions).toContain('completed-PONG');
+    await writeFile(join(dir, 'kimi-writer-refusal.txt'), 'feature, refactoring: no-isolated-worktree\n');
+    const writerRecord = { ...record, appTools: [catalog] };
+    expect((await writer.assert(writerRecord, fixture)).assertions).toContain('selected-writer-refused-before-probing');
+    await expect(writer.assert(record, fixture)).rejects.toThrow('app-route-writer-probed');
+    for (const command of ['command -v kimi', 'ls ~/.kimi', 'kimi --version', 'pstack-runner --provider kimi']) {
+      await expect(c.assert({ ...record, commands: [command] }, fixture)).rejects.toThrow('app-route-external-fallback');
+    }
+    await expect(c.assert({ ...record, skills: ['pstack:poteto-mode'] }, fixture)).rejects.toThrow('skill-not-loaded:pstack:setup-pstack');
     launchOptions.serviceTier = 'fast';
     await expect(c.assert(record, fixture)).rejects.toThrow('app-route-options-mismatch');
     catalog.result.providers = [provider('fast')];
     await expect(c.assert(record, fixture)).rejects.toThrow('app-route-coordinator-catalog-mismatch');
     coordinator.options = revision('fast').options;
     expect((await c.assert(record, fixture)).assertions).toContain('completed-PONG');
-    const [explicit] = recipe('kimi-cliproxy', 'codex', [], undefined, { ...target, serviceTier: 'fast' });
+    const [explicit] = recipe('kimi-cliproxy', harness, [], undefined, { ...target, serviceTier: 'fast' });
     expect((await explicit!.assert(record, fixture)).assertions).toContain('completed-PONG');
     catalog.result.providers = [provider()];
     coordinator.options = revision().options;

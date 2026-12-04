@@ -131,16 +131,12 @@ export function validateAppReply(request: AppRequest, reply: JsonObject, started
 }
 
 export function capabilityRoutes(request: AppRequest, reply: JsonObject, started: number): AppRouteEvidence[] {
+  const receipt = reply.capabilities, catalog = receipt?.result;
   const run = reply.activity?.recentRuns?.find((r: JsonObject) => r.runId === reply.status?.childRunId);
-  const freshCatalog = (receipt: JsonObject | undefined): JsonObject => {
-    const catalog = receipt?.result;
-    const at = Date.parse(receipt?.capturedAt);
-    if (!(at >= started && at <= Date.parse(run?.requestedAt)) || catalog?.parentThreadId !== request.parentThreadId) {
-      throw new Error('Missing fresh coordinating-parent capability receipt');
-    }
-    return catalog;
-  };
-  const catalog = freshCatalog(reply.capabilities);
+  const at = Date.parse(receipt?.capturedAt), requestedAt = Date.parse(run?.requestedAt);
+  if (!(Number.isFinite(at) && at <= requestedAt && requestedAt >= started) || catalog?.parentThreadId !== request.parentThreadId) {
+    throw new Error('Missing coordinating-parent capability receipt before a fresh child run');
+  }
   const routes: AppRouteEvidence[] = [];
   for (const target of [request.target, ...request.runnerTarget ? [request.runnerTarget] : []]) {
     const provider = catalog.providers?.find((p: JsonObject) => p.providerInstanceId === target.providerInstanceId);
@@ -154,8 +150,7 @@ export function capabilityRoutes(request: AppRequest, reply: JsonObject, started
   }
   if (request.kimiTarget) {
     const { providerInstanceId, model } = request.kimiTarget;
-    const kimiCatalog = freshCatalog(reply.kimiCapabilities);
-    const provider = kimiCatalog.providers?.find((p: JsonObject) => p.providerInstanceId === providerInstanceId);
+    const provider = catalog.providers?.find((p: JsonObject) => p.providerInstanceId === providerInstanceId);
     const selected = provider?.models?.find((m: JsonObject) => m.id === model);
     if (provider?.driverKind !== 'codex' || provider.canRunChildTask !== true || provider.canRunCrossProviderChildTask !== true
       || !Array.isArray(provider.constraints) || provider.constraints.length || !Array.isArray(selected?.options)) {
@@ -457,7 +452,7 @@ export class T3App {
     this.armed = true;
     await this.retainState();
     try {
-      if (!c.kimiTarget) await this.writeLauncher('claude', { real: this.passThrough.claude, env, args: claudeArgs, receipt: { path: receipts, label: `${id} claude` } });
+      if (c.harness === 'claude' || !c.kimiTarget) await this.writeLauncher('claude', { real: this.passThrough.claude, env, args: claudeArgs, receipt: { path: receipts, label: `${id} claude` } });
       if (c.harness === 'codex') await this.writeLauncher('codex', { real: this.passThrough.codex, env, receipt: { path: receipts, label: `${id} codex` } });
       this.pending = id;
       await this.retainState();
@@ -479,16 +474,16 @@ export class T3App {
     const launches = (await readFile(receipts, 'utf8')).split('\n').filter(line => line.startsWith(`${id} `) || (c.harness === 'codex' && / codex \d+$/.test(line)));
     await writeFile(caseLaunches, launches.map(line => line + '\n').join(''), { flag: 'wx', mode: 0o600 });
     if (reply.status.status !== 'completed') throw new Error(`T3 task ended ${reply.status.status}; terminal receipt retained`);
-    if (!c.kimiTarget && !launches.some(line => line.startsWith(`${id} claude `))) throw new Error("No Claude CLI started through this case's launcher");
+    if ((c.harness === 'claude' || !c.kimiTarget) && !launches.some(line => line.startsWith(`${id} claude `))) throw new Error("No Claude CLI started through this case's launcher");
     if (c.harness === 'codex' && !launches.some(line => / codex \d+$/.test(line))) throw new Error("No Codex app-server started through this run's launcher; an app-server from before this run may still serve the verification instance");
     const routes = capabilityRoutes(request, reply, c.started);
     const evidence = [raw, binding, caseLaunches];
     if (c.harness === 'claude') {
       validateClaudeLaunch(collected.native, collected.launches, request.target.model, this.launcher('claude'));
       validateClaudePrompt(collected.prompts, request.task);
-      const native = await parseClaudeEvidence(collected.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, started: c.started, model: request.target.model, writePolicy: c.writePolicy });
+      const native = await parseClaudeEvidence(collected.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, started: c.started, model: request.target.model, writePolicy: c.writePolicy, allowT3Proxy: c.kimiTarget !== undefined });
       if (native.cliVersion !== c.cliVersion.split(/\s/)[0]) throw new Error('Claude native CLI version changed since candidate preparation');
-      return { evidence, record: { ...parseSession('claude', collected.native, 0, c.started), skills: native.session.skills, commands: native.session.commands } };
+      return { evidence, record: { ...parseSession('claude', collected.native, 0, c.started), skills: native.session.skills, commands: native.session.commands, appTools: native.session.appTools, appRoutes: routes } };
     }
     if (!c.kimiTarget) evidence.push(...await this.claudeChild(collected.native, routes, c));
     const native = await parseCodexAppEvidence(collected.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, codexHome: c.env.CODEX_HOME!, started: c.started,

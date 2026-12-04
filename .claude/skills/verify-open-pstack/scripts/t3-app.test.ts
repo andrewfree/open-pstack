@@ -132,7 +132,7 @@ test('binds live route selection to the coordinator before the delegated run', (
   expect(capabilityRoutes(request, capabilities(), started)).toEqual([{ ...request.target, efforts: ['max'] }]);
 });
 for (const [name, mutate] of [
-  ['stale catalog', (r: any) => { r.capabilities.capturedAt = '2026-10-13T00:00:00Z'; }],
+  ['invalid capture time', (r: any) => { r.capabilities.capturedAt = 'invalid'; }],
   ['post-run catalog', (r: any) => { r.capabilities.capturedAt = '2026-10-14T00:00:02Z'; }],
   ['different coordinator', (r: any) => { r.capabilities.result.parentThreadId = 'other'; }],
   ['disabled provider', (r: any) => { r.capabilities.result.providers[0].canRunChildTask = false; }],
