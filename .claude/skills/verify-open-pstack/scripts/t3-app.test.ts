@@ -36,10 +36,10 @@ for (const [label, mutate] of [
 ] as const) test(`rejects ${label}`, () => {
   const r = reply(); mutate(r); expect(() => validateAppReply(request, r, started)).toThrow();
 });
-function native(providerId: string, threadId: string, at: string, payload: object, harness = 'claude') {
+function native(providerId: string, threadId: string, at: string, payload: object, harness = 'claude', direction = 'incoming') {
   return `[${at}] NTIVE: ${JSON.stringify({ provider: harness === 'claude' ? 'claudeAgent' : 'codex', protocol: harness === 'claude' ? 'claude-agent-sdk.query' : 'codex.app-server',
     providerSessionId: `provider-session:provider-instance:${providerId}:${harness === 'claude' ? `thread:${encodeURIComponent(threadId)}:session` : 'shared'}`,
-    event: { direction: 'incoming', stage: 'decoded', payload } })}\n`;
+    event: { direction, stage: 'decoded', payload } })}\n`;
 }
 test('extracts only exact app identity across colliding rotated log files in time order', async () => {
   const root = await mkdtemp(join(tmpdir(), 't3-evidence-')); roots.push(root);
@@ -178,7 +178,8 @@ test('rejects extra T3 threads and preserves raw records before rejecting them',
   expect(await readFile(output, 'utf8')).toBe('{"id":1,"type":"system","subtype":"init"}\n');
 });
 const offer = (text: unknown) => [{ type: 'prompt.offer', message: { type: 'user', parent_tool_use_id: null, message: { role: 'user', content: text } } }];
-const provenanceStamp = `[T3 Code: the agent in T3 thread "${request.parentThreadId}" sent this message, not the user.]`;
+const agentStamp = (sender: string) => `[T3 Code: the agent in T3 thread "${sender}" sent this message, not the user.]`;
+const provenanceStamp = agentStamp(request.parentThreadId);
 const wrappedTask = `Act as the test sub-agent for this task.\n\n${request.task}`;
 
 test.each([
@@ -195,8 +196,19 @@ test.each([
   ['text after the stamp', `${provenanceStamp}\n\nExtra\n\n${request.task}`],
   ['an altered task', `${provenanceStamp}\n\n${request.task} Extra`],
   ['no blank line', `${provenanceStamp}\n${request.task}`],
+  ['CRLF separators', `${provenanceStamp}\r\n\r\n${request.task}`],
+  ['leading whitespace', ` ${provenanceStamp}\n\n${request.task}`],
+  ['trailing whitespace', `${provenanceStamp}\n\n${request.task} `],
+  ['two blank lines', `${provenanceStamp}\n\n\n${request.task}`],
+  ['a full-width bracket', `［${provenanceStamp.slice(1)}\n\n${request.task}`],
+  ['curly quotes', `${provenanceStamp.replace('"parent"', '“parent”')}\n\n${request.task}`],
+  ['a nonbreaking space', `${provenanceStamp.replace('T3 Code', 'T3\u00a0Code')}\n\n${request.task}`],
+  ['a zero-width space', `${provenanceStamp.replace('parent', 'par\u200bent')}\n\n${request.task}`],
 ])('rejects a Claude native prompt with %s', (_kind, text) => {
   expect(() => validateClaudePrompt(offer(text), request.task, request.parentThreadId)).toThrow('exact case');
+});
+test('rejects a Claude stamp naming an empty expected thread id', () => {
+  expect(() => validateClaudePrompt(offer(`${agentStamp('')}\n\n${request.task}`), request.task, '')).toThrow('exact case');
 });
 test('requires exactly the logged native Claude user prompt, including the app test wrapper', () => {
   expect(() => validateClaudePrompt(offer(request.task), request.task, request.parentThreadId)).not.toThrow();
@@ -235,14 +247,14 @@ test('a launcher records itself, exports the case environment and appends case a
 });
 
 const HOOK_CONTEXT = '<EXTREMELY_IMPORTANT>\nYou have pstack.\n</EXTREMELY_IMPORTANT>\n';
-const candidateSession = (pluginRoot: string, model: string) => [
+const candidateSession = (pluginRoot: string, model: string, result = 'done') => [
   { type: 'system', subtype: 'hook_started', hook_id: 'startup', hook_name: 'SessionStart:startup', hook_event: 'SessionStart' },
   { type: 'system', subtype: 'hook_response', hook_id: 'startup', hook_name: 'SessionStart:startup', hook_event: 'SessionStart', output: HOOK_CONTEXT, stdout: HOOK_CONTEXT, stderr: '', exit_code: 0, outcome: 'success' },
   { ...JSON.parse(init), model, claude_code_version: '2.1.310', analytics_disabled: true, agents: [], mcp_servers: [{ name: 't3-code', source: 'dynamic', status: 'connected' }],
     plugins: [{ name: 'pstack', path: pluginRoot, source: 'pstack@inline' }] },
-  { type: 'result', subtype: 'success', is_error: false, terminal_reason: 'completed', result: 'done' },
+  { type: 'result', subtype: 'success', is_error: false, terminal_reason: 'completed', result },
 ].map(event => ({ session_id: 'sdk-session', ...event }));
-async function fakeApp() {
+async function fakeApp(harness: AppCase['harness'] = 'claude') {
   const root = await mkdtemp(join(tmpdir(), 't3-launchers-')); roots.push(root);
   const settingsPath = join(root, 'settings.json'), logsDirectory = join(root, 'logs'), launcherDirectory = join(root, 'launchers');
   await mkdir(logsDirectory);
@@ -255,17 +267,18 @@ async function fakeApp() {
   await writeFile(settingsPath, JSON.stringify(settings));
   const config = { parentThreadId: 'parent', baseProviderId: 'claude', model: 'haiku', codexProviderId: 'codex', codexModel: 'luna', runnerClaudeModel: 'opus',
     verifyClaudeProviderId: 'verify_claude', verifyCodexProviderId: 'verify_codex', launcherDirectory, settingsPath, logsDirectory };
-  const app = new T3App(config, root), pluginRoot = join(root, 'plugin');
+  const codexHome = join(root, 'codex');
+  const app = new T3App(config, root), pluginRoot = join(harness === 'codex' ? codexHome : root, 'plugin');
   await mkdir(join(pluginRoot, 'hooks'), { recursive: true }); await mkdir(join(root, 'candidate'));
   await writeFile(join(pluginRoot, 'hooks/hooks.json'), JSON.stringify({ hooks: { SessionStart: [{ matcher: 'startup|clear|compact', hooks: [{ type: 'command', command: '"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd" session-start', async: false }] }] } }));
   await writeFile(join(pluginRoot, 'hooks/session-start-context.md'), HOOK_CONTEXT);
-  const c: AppCase = { harness: 'claude', pluginRoot, workspace: join(root, 'candidate'), fixture: join(root, 'fixture'), prompt: 'Test a pinned candidate skill.',
-    env: { HOME: root, USER: 'operator', LOGNAME: 'operator', CODEX_HOME: join(root, 'codex'), GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '' },
+  const c: AppCase = { harness, pluginRoot, workspace: join(root, 'candidate'), fixture: join(root, 'fixture'), prompt: 'Test a pinned candidate skill.',
+    env: { HOME: root, USER: 'operator', LOGNAME: 'operator', CODEX_HOME: codexHome, GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '' },
     stdout: join(root, 'stdout.jsonl'), stderr: join(root, 'stderr'), started, cliVersion: '2.1.310 (Claude Code)', writePolicy: { home: root, files: [], directories: [] } };
   return { root, settingsPath, logsDirectory, launcherDirectory, app, c, config };
 }
-async function preparedApp() {
-  const a = await fakeApp(); await a.app.prepare(); return a;
+async function preparedApp(harness?: AppCase['harness']) {
+  const a = await fakeApp(harness); await a.app.prepare(); return a;
 }
 async function json(path: string): Promise<any> { return JSON.parse(await readFile(path, 'utf8')); }
 async function pending(root: string, previousId?: string): Promise<any> {
@@ -279,8 +292,50 @@ async function pending(root: string, previousId?: string): Promise<any> {
 async function spawnLauncher(a: Awaited<ReturnType<typeof fakeApp>>, driver: 'claude' | 'codex') {
   expect(await Bun.spawn([join(a.launcherDirectory, driver), '--version'], { stdout: 'ignore', stderr: 'ignore' }).exited).toBe(0);
 }
-async function answerCase(a: Awaited<ReturnType<typeof fakeApp>>, { terminal = 'completed', validLaunch = true, launched = ['claude'] as ('claude' | 'codex')[], previousId = undefined as string | undefined,
-  codexEvent = { id: 'codex-native-result' } as object, runnerCatalog = false } = {}) {
+function claudeCaseLog(a: Awaited<ReturnType<typeof fakeApp>>, provider: string, thread: string, model: string, prompt: string,
+  { effort, validLaunch = true, result }: { effort?: string; validLaunch?: boolean; result?: string } = {}): string {
+  const outgoing = (payload: object) => native(provider, thread, '2026-10-14T00:00:01Z', payload, 'claude', 'outgoing');
+  return outgoing({ type: 'query.open', options: { ...launch()[0]!.options, pathToClaudeCodeExecutable: join(a.launcherDirectory, 'claude'),
+    model: validLaunch ? model : 'wrong-model', effort } })
+    + outgoing(offer(prompt)[0]!)
+    + candidateSession(a.c.pluginRoot, model, result).map(event => native(provider, thread, '2026-10-14T00:00:02Z', event)).join('');
+}
+async function codexCaseLog(a: Awaited<ReturnType<typeof fakeApp>>, target: { providerInstanceId: string; model: string },
+  prompt: string, nestedSender: string): Promise<string> {
+  const sessionId = '01a13964-c4a5-71d2-8fd3-fde0382ef425', turnId = 'codex-turn', childThreadId = 'claude-child';
+  const { providerInstanceId, model } = a.app.runnerRoute;
+  const effort = 'max', childTask = 'Reply PONG.';
+  const path = join(a.c.env.CODEX_HOME!, 'sessions', `rollout-${sessionId}.jsonl`);
+  await mkdir(join(path, '..'), { recursive: true });
+  const rolloutEvent = (type: string) => ({ type: 'event_msg', payload: { type, turn_id: turnId } });
+  await writeFile(path, [
+    { type: 'session_meta', payload: { id: sessionId, session_id: sessionId, originator: 'T3 Code', timestamp: new Date(started).toISOString() } },
+    rolloutEvent('task_started'),
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }],
+      internal_chat_message_metadata_passthrough: { turn_id: turnId, content_item_kinds: ['user.text'] } } },
+    rolloutEvent('task_complete'),
+  ].map(row => JSON.stringify(row)).join('\n') + '\n');
+  const item = (item: object) => ({ method: 'item/completed', params: { threadId: sessionId, turnId, item } });
+  const turn = (event: string, status: string) => ({ method: `turn/${event}`, params: { threadId: sessionId, turn: { id: turnId, status, error: null } } });
+  const events = [
+    { method: 'thread/started', params: { thread: { id: sessionId, sessionId, originator: 'T3 Code', forkedFromId: null, parentThreadId: null,
+      turns: [], createdAt: started / 1000, path, cwd: a.c.workspace, model: target.model } } },
+    ...['starting', 'ready'].map(status => ({ method: 'mcpServer/startupStatus/updated',
+      params: { threadId: sessionId, name: 't3-code', status, error: null, failureReason: null } })),
+    turn('started', 'inProgress'),
+    item({ type: 'userMessage', id: 'request', content: [{ type: 'text', text: prompt }] }),
+    item({ type: 'mcpToolCall', id: 'delegate', server: 't3-code', tool: 'delegate_task', status: 'completed', error: null,
+      arguments: { target: { model, options: { effort } }, task: childTask }, result: { structuredContent: { childThreadId, providerInstanceId, model } } }),
+    turn('completed', 'completed'),
+  ];
+  return events.map(event => native(target.providerInstanceId, sessionId, '2026-10-14T00:00:02Z', event, 'codex')).join('')
+    + claudeCaseLog(a, providerInstanceId, childThreadId, model, `${agentStamp(nestedSender)}\n\n${childTask}`, { effort, result: 'PONG' });
+}
+async function answerCase(a: Awaited<ReturnType<typeof fakeApp>>, {
+  terminal = 'completed', validLaunch = true, launched = ['claude'], previousId, codexEvent = { id: 'codex-native-result' },
+  runnerCatalog = false, sender, nestedSender,
+}: { terminal?: string; validLaunch?: boolean; launched?: AppCase['harness'][]; previousId?: string; codexEvent?: object;
+  runnerCatalog?: boolean; sender?: string; nestedSender?: string } = {}) {
   const request = await pending(a.root, previousId);
   for (const driver of launched) await spawnLauncher(a, driver);
   const r = reply(); r.requestId = request.id;
@@ -289,12 +344,12 @@ async function answerCase(a: Awaited<ReturnType<typeof fakeApp>>, { terminal = '
   r.activity.thread.providerInstanceId = request.target.providerInstanceId; r.activity.thread.model = request.target.model; r.activity.thread.status = terminal;
   r.activity.recentRuns[0]!.status = terminal;
   r.activity.items[0]!.text = request.task;
-  const outgoing = (payload: object) => `[2026-10-14T00:00:01Z] NTIVE: ${JSON.stringify({ provider: 'claudeAgent', protocol: 'claude-agent-sdk.query',
-    providerSessionId: `provider-session:provider-instance:${request.target.providerInstanceId}:thread:child:sdk`, event: { direction: 'outgoing', stage: 'decoded', payload } })}\n`;
-  const claudeLog = outgoing({ type: 'query.open', options: { ...launch()[0]!.options, pathToClaudeCodeExecutable: join(a.launcherDirectory, 'claude'), model: validLaunch ? request.target.model : 'wrong-model' } })
-    + outgoing({ type: 'prompt.offer', message: { type: 'user', parent_tool_use_id: null, message: { role: 'user', content: request.task } } })
-    + candidateSession(a.c.pluginRoot, request.target.model).map(event => native(request.target.providerInstanceId, 'child', '2026-10-14T00:00:02Z', event)).join('');
-  await writeFile(join(a.logsDirectory, 'events.case.log'), a.c.harness === 'claude' ? claudeLog : native(request.target.providerInstanceId, 'child', '2026-10-14T00:00:02Z', codexEvent, 'codex'));
+  const { providerInstanceId, model } = request.target;
+  const prompt = sender === undefined ? request.task : `${agentStamp(sender)}\n\n${request.task}`;
+  const log = a.c.harness === 'claude' ? claudeCaseLog(a, providerInstanceId, r.status.childThreadId, model, prompt, { validLaunch })
+    : nestedSender === undefined ? native(providerInstanceId, r.status.childThreadId, '2026-10-14T00:00:02Z', codexEvent, 'codex')
+    : await codexCaseLog(a, request.target, prompt, nestedSender);
+  await writeFile(join(a.logsDirectory, 'events.case.log'), log);
   await save(request.responsePath, { ...r, capabilities: { capturedAt: '2026-10-14T00:00:00.500Z', result: { parentThreadId: 'parent', providers: [
     { providerInstanceId: request.target.providerInstanceId, canRunChildTask: true, models: [{ id: request.target.model, options: [] }] },
     ...runnerCatalog ? [{ providerInstanceId: 'verify_claude', canRunChildTask: true, models: [{ id: 'opus', options: [{ id: 'effort', values: ['max'], default: 'medium' }] }] }] : [],
@@ -380,6 +435,26 @@ test('launch validation failure preserves native JSONL and raw logs', async () =
   expect((await result).message).toContain('query launch');
   expect(await readFile(a.c.stdout, 'utf8')).toContain('sdk-session');
   expect(await readFile(a.c.stdout + '.t3-native.log', 'utf8')).toContain('wrong-model');
+});
+test.each([
+  ['parent', null],
+  ['child', 'Claude native prompt does not match this exact case request'],
+])('binds the top-level Claude stamp to the coordinator (sender %s)', async (sender, error) => {
+  const a = await preparedApp(), work = a.app.record(a.c);
+  await answerCase(a, { sender });
+  if (error) await expect(work).rejects.toThrow(error);
+  else expect((await work).record.harness).toBe('claude');
+});
+test.each([
+  ['parent', 'child', null],
+  ['child', 'child', 'Codex native request does not match delegated prompt'],
+  ['parent', 'parent', 'Claude native prompt does not match this exact case request'],
+])('binds Codex and nested Claude stamps to their respective delegators (senders %s and %s)', async (sender, nestedSender, error) => {
+  const a = await preparedApp('codex');
+  const work = a.app.record(a.c);
+  await answerCase(a, { launched: ['claude', 'codex'], runnerCatalog: true, sender, nestedSender });
+  if (error) await expect(work).rejects.toThrow(error);
+  else expect((await work).record.harness).toBe('codex');
 });
 test('a Codex parent arms both launchers, delegates to the verification Claude instance and needs a Codex launch in this run', async () => {
   const a = await preparedApp(); a.c.harness = 'codex';

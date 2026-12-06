@@ -235,6 +235,14 @@ describe('Codex app native evidence', () => {
     ['text after the stamp', (stamp, task) => `${stamp}\n\nExtra\n\n${task}`],
     ['an altered task', (stamp, task) => `${stamp}\n\n${task} Extra`],
     ['no blank line', (stamp, task) => `${stamp}\n${task}`],
+    ['CRLF separators', (stamp, task) => `${stamp}\r\n\r\n${task}`],
+    ['leading whitespace', (stamp, task) => ` ${stamp}\n\n${task}`],
+    ['trailing whitespace', (stamp, task) => `${stamp}\n\n${task} `],
+    ['two blank lines', (stamp, task) => `${stamp}\n\n\n${task}`],
+    ['a full-width bracket', (stamp, task) => `［${stamp.slice(1)}\n\n${task}`],
+    ['curly quotes', (stamp, task) => `${stamp.replace('"parent"', '“parent”')}\n\n${task}`],
+    ['a nonbreaking space', (stamp, task) => `${stamp.replace('T3 Code', 'T3\u00a0Code')}\n\n${task}`],
+    ['a zero-width space', (stamp, task) => `${stamp.replace('parent', 'par\u200bent')}\n\n${task}`],
   ])('rejects a Codex native prompt with %s even when the rollout agrees', async (_kind, makePrompt) => {
     const f = await fixture(), parentThreadId = 'parent';
     const stamp = '[T3 Code: the agent in T3 thread "parent" sent this message, not the user.]';
