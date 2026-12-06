@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { recipe, type Fixture } from '../features/recipes.ts';
 import { requiredFeatures, requiredHarnesses } from './core.ts';
@@ -75,7 +75,7 @@ export class MacDriver implements Driver {
   private restorationFailed = false;
   private daily?: { paths: DailyStatePaths; before: DailyState; root: string };
   constructor(private run: Command = command, private record: Session = session, private routes: string[] = [], private app?: AppTransport) {}
-  async cleanup(): Promise<string | void> {
+  async cleanup(receipt?: Receipt): Promise<string | void> {
     const failures: unknown[] = [];
     const step = async (action: () => Promise<void>): Promise<void> => { try { await action(); } catch (error) { failures.push(error); } };
     let kept = false;
@@ -96,7 +96,8 @@ export class MacDriver implements Driver {
     if (this.daily) {
       const after = await captureDailyState(this.daily.paths);
       await save(join(this.daily.root, 'daily-state-after.json'), after);
-      assertDailyState(this.daily.before, after);
+      const refreshes = assertDailyState(this.daily.before, after);
+      if (receipt && refreshes.length) receipt.marketplaceRefreshes = refreshes;
     }
     if (kept) return "Setup files restored and verified; run-owned Codex home kept, with its auth link verified, while T3's verification app-server still runs; private raw evidence retained";
   }
@@ -202,9 +203,9 @@ export class MacDriver implements Driver {
               evidence.push(stdout, ...(await stat(stderr)).size ? [stderr] : [], ...app?.evidence ?? []);
               let record: SessionRecord, result;
               try {
-                if (app?.rolloutPath) await copyFile(app.rolloutPath, rolloutCopy);
+                if (app?.rollout) await writeFile(rolloutCopy, app.rollout, { flag: 'wx', mode: 0o600 });
                 const rollout = app ? '' : harness === 'codex' ? await this.rollout(env.CODEX_HOME!, await readFile(stdout, 'utf8'), rolloutCopy) : '';
-                if (app?.rolloutPath || rollout) evidence.push(rolloutCopy);
+                if (app?.rollout || rollout) evidence.push(rolloutCopy);
                 record = app?.record ?? parseSession(harness, await readFile(stdout, 'utf8'), exitCode, started, rollout);
                 result = await c.assert(record, fixture);
               } catch (error) { throw new Error(`${harness}/${feature}/${c.id}: ${error instanceof Error ? error.message : String(error)}`); }

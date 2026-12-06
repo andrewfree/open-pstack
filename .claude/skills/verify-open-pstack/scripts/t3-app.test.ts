@@ -158,6 +158,19 @@ test('Codex shared servers must match the complete unique provider identity', as
   const found = await nativeMessages(root, { providerId: 'candidate', threadId: 'child' }, started, 'codex');
   expect(found.native.trim()).toBe('{"id":1}');
 });
+test('retains the matching Codex archive request and confirmation from native logs', async () => {
+  const root = await mkdtemp(join(tmpdir(), 't3-codex-archive-')); roots.push(root);
+  const start = { method: 'thread/started', params: { thread: { id: 'session' } } };
+  const request = { id: 15, method: 'thread/archive', params: { threadId: 'session' } };
+  const confirmation = { method: 'thread/archived', params: { threadId: 'session' } };
+  await writeFile(join(root, 'events.codex.log'), native('candidate', '', '2026-10-14T00:00:02Z', start, 'codex')
+    + native('candidate', '', '2026-10-14T00:00:03Z', request, 'codex', 'outgoing')
+    + native('candidate', '', '2026-10-14T00:00:04Z', confirmation, 'codex')
+    + native('candidate', '', '2026-10-14T00:00:05Z', { ...request, params: { threadId: 'earlier-session' } }, 'codex', 'outgoing')
+    + native('candidate', '', '2026-10-14T00:00:06Z', { ...confirmation, params: { threadId: 'earlier-session' } }, 'codex'));
+  const found = await nativeMessages(root, { providerId: 'candidate', threadId: 'child' }, started, 'codex');
+  expect(found.native.trim().split('\n').map(line => JSON.parse(line))).toEqual([start, request, confirmation]);
+});
 test.each(['valid', 'different endpoint', 'different tool split', 'exposed to Code Mode'])('records only the T3 Codex MCP registration proof (%s)', async shape => {
   const root = await mkdtemp(join(tmpdir(), 't3-codex-start-')); roots.push(root);
   const url = 'http://127.0.0.1:43123/mcp', directTools = ['t3_thread_wait', 'delegate_task'];

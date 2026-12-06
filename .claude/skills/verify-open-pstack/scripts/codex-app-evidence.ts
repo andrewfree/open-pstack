@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { readFile, realpath } from 'node:fs/promises';
-import { isAbsolute, join, sep } from 'node:path';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { assertAllowedWrite, forbiddenCommand, type NativeWritePolicy } from './command-policy.ts';
 import { matchesT3Prompt } from './t3-prompt.ts';
@@ -45,6 +45,35 @@ async function inside(path: string, root: string): Promise<string> {
   const canonical = await realpath(path);
   if (!canonical.startsWith(root + sep)) throw new Error('Codex evidence path escaped isolated candidate');
   return canonical;
+}
+async function readRollout(path: string, home: string, sessionId: string, afterTurn: ObjectValue[]) {
+  const sessions = await inside(join(home, 'sessions'), home);
+  if (!isAbsolute(path)) throw new Error('Codex evidence path must be absolute');
+  const name = basename(path);
+  try {
+    const active = await inside(path, sessions);
+    if (basename(active) !== name || !name.endsWith(`-${sessionId}.jsonl`)) throw new Error('Codex rollout filename does not match native session');
+    return { rolloutPath: active, rollout: await readFile(active, 'utf8') };
+  } catch (error) {
+    if (!missingFile(error)) throw error;
+    const parent = await realpath(dirname(path));
+    if (parent !== sessions && !parent.startsWith(sessions + sep)) throw new Error('Codex evidence path escaped isolated candidate');
+    if (!name.endsWith(`-${sessionId}.jsonl`)) throw new Error('Codex rollout filename does not match native session');
+    if ((await lstat(path).catch(cause => { if (!missingFile(cause)) throw cause; }))?.isSymbolicLink()) throw error;
+    const archive = afterTurn.findIndex(event => event.method === 'thread/archive' && event.truncated !== true
+      && (typeof event.id === 'number' || typeof event.id === 'string') && object(event.params).threadId === sessionId);
+    if (archive < 0 || !afterTurn.slice(archive + 1).some(event => event.method === 'thread/archived'
+      && event.truncated !== true && object(event.params).threadId === sessionId)) {
+      throw new Error('Codex rollout missing without a matching native archive event', { cause: error });
+    }
+    const archives = await inside(join(home, 'archived_sessions'), home);
+    const archived = await inside(join(archives, name), archives);
+    if (archived !== join(archives, name)) throw new Error('Codex archived rollout filename does not match native session');
+    return { rolloutPath: archived, rollout: await readFile(archived, 'utf8') };
+  }
+}
+function missingFile(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
 }
 function itemText(item: ObjectValue): string {
   if (!Array.isArray(item.content)) throw new Error('Missing Codex user message content');
@@ -259,10 +288,8 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
     const homeReply = object(one(homeReplies, 'native Codex home response').result);
     if (await realpath(string(homeReply.codexHome, 'home')) !== codexHome) throw new Error('Codex native home differs from isolated home');
   }
-  const sessions = await inside(join(codexHome, 'sessions'), codexHome);
-  const rolloutPath = await inside(string(thread.path, 'rollout path'), sessions);
-  if (!rolloutPath.endsWith(`-${sessionId}.jsonl`)) throw new Error('Codex rollout filename does not match native session');
-  const rollout = await readFile(rolloutPath, 'utf8'), rows = parse(rollout);
+  const { rolloutPath, rollout } = await readRollout(string(thread.path, 'rollout path'), codexHome, sessionId, events.slice(turns.at(-1)!.end + 1));
+  const rows = parse(rollout);
   const meta = object(one(rows.filter(row => row.type === 'session_meta'), 'rollout session metadata').payload);
   identity(meta.id, sessionId, 'rollout session'); identity(meta.session_id, sessionId, 'rollout session');
   if (meta.originator !== 'T3 Code' || typeof meta.timestamp !== 'string' || !Number.isFinite(Date.parse(meta.timestamp)) || Date.parse(meta.timestamp) < Math.floor(expected.started / 1000) * 1000) {

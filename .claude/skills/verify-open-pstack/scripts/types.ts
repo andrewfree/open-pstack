@@ -37,7 +37,7 @@ export interface Receipt {
   sessions: number; wide?: string;
   installations: Installation[]; observations: Observation[];
   selfTest: boolean; artifactRoot: string; publisherRevision?: string; failure?: string;
-  commentUrl?: string; status?: 'success' | 'failure'; cleanup: string; started: string;
+  commentUrl?: string; status?: 'success' | 'failure'; cleanup: string; marketplaceRefreshes?: string[]; started: string;
 }
 export interface GitHub {
   pull(pr: number): Promise<Pull>;

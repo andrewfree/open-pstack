@@ -45,7 +45,7 @@ export interface AppCase {
   cliVersion: string;
   writePolicy: NativeWritePolicy;
 }
-export interface AppRecord { evidence: string[]; record: SessionRecord; rolloutPath?: string }
+export interface AppRecord { evidence: string[]; record: SessionRecord; rolloutPath?: string; rollout?: string }
 interface AppRequest {
   id: string;
   parentThreadId: string;
@@ -261,7 +261,10 @@ export async function nativeMessages(logs: string, identity: { threadId: string;
         : incoming ? ['thread/started', 'turn/started'].includes(payload?.method) : ['thread/start', 'thread/resume', 'turn/start'].includes(payload?.method);
       if (thread && opens) threads.add(thread);
       const codexStart = !incoming && harness === 'codex' && payload?.method === 'thread/start';
-      if (!incoming && !codexStart && !(harness === 'claude' && ['query.open', 'prompt.offer'].includes(payload?.type))) continue;
+      const codexArchive = harness === 'codex' && record.event.direction === 'outgoing' && payload?.method === 'thread/archive';
+      const archiveConfirmation = harness === 'codex' && incoming && payload?.method === 'thread/archived';
+      if ((codexArchive || archiveConfirmation) && (record.truncated === true || typeof payload.params?.threadId !== 'string')) continue;
+      if (!incoming && !codexStart && !codexArchive && !(harness === 'claude' && ['query.open', 'prompt.offer'].includes(payload?.type))) continue;
       const selected = harness === 'claude' ? record.providerSessionId.startsWith(prefix) : record.providerSessionId === prefix;
       if (codexStart) {
         const message = { id: payload.id, method: 'thread/start',
@@ -275,7 +278,7 @@ export async function nativeMessages(logs: string, identity: { threadId: string;
   records.sort((a, b) => a.at.localeCompare(b.at));
   const caseThread = harness === 'codex' && threads.size === 1 ? [...threads][0] : undefined;
   const selected = records.filter(r => r.selected && !(caseThread && r.thread && r.thread !== caseThread));
-  const native = selected.filter(r => r.incoming || r.message.method === 'thread/start').map(r => JSON.stringify(r.message)).join('\n') + '\n';
+  const native = selected.filter(r => r.incoming || r.message.method === 'thread/start' || r.message.method === 'thread/archive').map(r => JSON.stringify(r.message)).join('\n') + '\n';
   const raw = [...records.map(r => r.raw), ...malformed, ...truncated].join('\n') + '\n';
   if (retain) {
     await writeFile(retain.raw, raw, { flag: 'wx', mode: 0o600 });
@@ -608,7 +611,7 @@ export class T3App {
       if (!error.message.includes('escaped isolated candidate')) throw error;
       throw new Error(`${error.message}; T3 may still be serving the Codex verification instance from an app-server started outside this run, so wait for its idle release or restart T3`);
     });
-    return { evidence, rolloutPath: native.rolloutPath, record: { ...native.session, appTools: native.toolCalls, appRoutes: routes } };
+    return { evidence, rolloutPath: native.rolloutPath, rollout: native.rollout, record: { ...native.session, appTools: native.toolCalls, appRoutes: routes } };
   }
 }
 

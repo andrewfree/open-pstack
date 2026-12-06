@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { parseCodexAppEvidence, type CodexAppEvidenceOptions } from './codex-app-evidence.ts';
 
 const roots: string[] = [];
@@ -442,6 +442,31 @@ describe('Codex app native evidence', () => {
     const f = await fixture(); f.events.shift();
     expect((await parseCodexAppEvidence(serialize(f.events), f.expected)).rolloutPath).toBe(f.path);
   });
+  test.each(['matching', 'other filename', 'other metadata', 'other archive event', 'unconfirmed', 'early', 'absent'])(
+    'checks archived rollout evidence (%s)', async kind => {
+      const f = await fixture(), archives = join(f.expected.codexHome, 'archived_sessions');
+      const archived = join(archives, kind === 'other filename' ? `rollout-2026-10-15T00-51-07-${sessionId}.jsonl` : basename(f.path));
+      const threadId = kind === 'other archive event' ? 'other-thread' : sessionId;
+      const request = { id: 15, method: 'thread/archive', params: { threadId } };
+      const confirmation = { method: 'thread/archived', params: { threadId } };
+      if (kind === 'early') f.events.splice(-1, 0, request, confirmation);
+      else f.events.push(request, ...(kind === 'unconfirmed' ? [] : [confirmation]));
+      if (kind === 'other metadata') { f.rows[0]!.payload.id = 'other-session'; await f.save(); }
+      await mkdir(archives);
+      if (kind === 'absent') await rm(f.path);
+      else await rename(f.path, archived);
+      const proof = parseCodexAppEvidence(serialize(f.events), f.expected);
+      if (kind === 'matching') {
+        expect((await proof).rolloutPath).toBe(archived);
+        expect((await proof).rollout).toBe(serialize(f.rows));
+      } else {
+        const message = kind === 'other metadata' ? 'rollout session identity mismatch'
+          : kind === 'other archive event' ? 'native thread identity mismatch'
+          : ['unconfirmed', 'early'].includes(kind) ? 'archive event'
+          : 'ENOENT';
+        await expect(proof).rejects.toThrow(message);
+      }
+    });
   test('rejects a rollout path outside the isolated sessions directory', async () => {
     const f = await fixture(), foreign = join(f.expected.workspace, `daily-${sessionId}.jsonl`);
     await writeFile(foreign, serialize(f.rows)); f.events[1]!.params.thread.path = foreign;
