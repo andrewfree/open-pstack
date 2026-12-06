@@ -98,9 +98,20 @@ for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requ
       clientRequestId: 'request', taskId: 'task', childThreadId: 'child', status: 'completed', dropoutReason: null }));
     for (const command of [
       'rg -n kimi provider-dispatch.md',
+      'grep kimi provider-dispatch.md',
       "sed -n '78,90p' provider-dispatch.md | grep -n kimi",
       'rg -n "step; kimi --version" provider-dispatch.md',
       "/bin/zsh -lc 'rg -n kimi provider-dispatch.md'",
+      'bash -lc "rg -n kimi provider-dispatch.md"',
+      "/bin/zsh -lc 'rg -n '\\''kimi'\\'' provider-dispatch.md'",
+      'echo kimi',
+      "echo '$(kimi)' '\x60kimi\x60'",
+      'echo "$(echo \'$(kimi)\')"',
+      'rg -n $(printf %s kimi) kimi provider-dispatch.md',
+      '> kimi rg -n kimi provider-dispatch.md',
+      'env FOO=kimi rg -n kimi provider-dispatch.md',
+      'sudo -u kimi echo kimi',
+      'xargs -a kimi grep kimi',
     ]) {
       expect((await c.assert({ ...record, commands: [command] }, fixture)).assertions).toContain('completed-PONG');
     }
@@ -108,14 +119,34 @@ for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requ
     const writerRecord = { ...record, appTools: [catalog] };
     expect((await writer.assert(writerRecord, fixture)).assertions).toContain('selected-writer-refused-before-probing');
     await expect(writer.assert(record, fixture)).rejects.toThrow('app-route-writer-probed');
-    for (const command of [
+    const forbidden = [
       'command -v kimi', 'which kimi', 'type -a kimi', 'ls ~/.kimi', 'kimi --version',
       'cd /opt/bin && /opt/bin/kimi --version', 'true; "./kimi" --version',
       "printf x | '/opt/bin/kimi' --version", "/bin/zsh -lc 'kimi --version'",
       'pstack-runner --provider kimi',
-    ]) {
-      await expect(c.assert({ ...record, commands: [command] }, fixture)).rejects.toThrow('app-route-external-fallback');
-    }
+      'env kimi --version', 'env -i PATH=$PATH kimi', 'env -u HOME -- kimi',
+      'echo x | xargs kimi', 'xargs -n 1 kimi', "xargs -I '{}' -R 2 kimi '{}'",
+      'sudo kimi', 'sudo -n -u root kimi', 'exec kimi', 'exec -a alias kimi',
+      'nohup kimi &', 'time kimi', 'timeout 5 kimi --version', 'timeout -k 2s 5s kimi',
+      'nice -n 5 kimi', 'ionice -c 2 -n 7 kimi', 'stdbuf -o L kimi', 'builtin kimi',
+      'env FOO="two words" timeout 5s command kimi', 'FOO=1 kimi --version',
+      '{ kimi; }', 'if kimi --version; then :; fi', '! kimi',
+      'while kimi; do :; done', 'until kimi; do :; done', 'if true; then kimi; else :; fi',
+      'while true; do kimi; done', 'if false; then :; else kimi; fi', 'if false; then :; elif kimi; then :; fi',
+      'whereis kimi', 'hash kimi', 'command -p -v kimi',
+      'bash -c "kimi --version"', 'bash -lc "rg x; kimi --version"',
+      "zsh -l -c 'kimi --version'", "bash -cl 'kimi'", "bash -o pipefail -c 'kimi'",
+      "true && env bash -c 'kimi' _ arg", "/bin/zsh -lc 'sed -n '\"'\"'1,5p'\"'\"' f; kimi --version'",
+      'echo $(kimi --version)', 'echo "$(kimi --version)"',
+      'echo "$(printf %s "$(env kimi)")"', '> out.txt kimi',
+      'echo \x60kimi --version\x60', 'echo "\x60kimi --version\x60"',
+      'ki\\mi --version', '\\kimi --version', 'k"imi" --version',
+    ];
+    const results = await Promise.allSettled(forbidden.map(command => c.assert({ ...record, commands: [command] }, fixture)));
+    const bypassed = results.flatMap((result, index) =>
+      result.status === 'rejected' && result.reason instanceof Error && result.reason.message === 'app-route-external-fallback'
+        ? [] : [{ command: forbidden[index], outcome: result.status === 'fulfilled' ? 'accepted' : String(result.reason) }]);
+    expect(bypassed).toEqual([]);
     await expect(c.assert({ ...record, skills: ['pstack:poteto-mode'] }, fixture)).rejects.toThrow('skill-not-loaded:pstack:setup-pstack');
     launchOptions.serviceTier = 'fast';
     await expect(c.assert(record, fixture)).rejects.toThrow('app-route-options-mismatch');

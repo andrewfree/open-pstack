@@ -444,12 +444,141 @@ function kimiOptions(raw: unknown, selection: KimiRunner): Record<string, string
   return { reasoningEffort, serviceTier };
 }
 
+const shellKeywords = new Set(['{', 'if', '!', 'while', 'until', 'then', 'do', 'else', 'elif']);
+const lookupCommands = new Set(['whereis', 'hash', 'which', 'type']);
+const shellCommands = new Set(['bash', 'zsh', 'sh']);
+const wrapperOptionsWithValues = new Map<string, { short?: string; long?: string[] }>([
+  ['env', { short: 'uCS', long: ['unset', 'chdir', 'split-string', 'argv0'] }],
+  ['xargs', { short: 'aEdIJLnPRsS',
+    long: ['arg-file', 'eof', 'delimiter', 'replace', 'max-lines', 'max-args', 'max-procs', 'max-chars', 'process-slot-var'] }],
+  ['sudo', { short: 'aCDghpRrTtuU',
+    long: ['auth-type', 'close-from', 'chdir', 'group', 'host', 'prompt', 'chroot', 'role', 'command-timeout', 'type', 'user', 'other-user'] }],
+  ['exec', { short: 'a' }],
+  ['nohup', {}],
+  ['time', { short: 'fo', long: ['format', 'output'] }],
+  ['timeout', { short: 'ks', long: ['kill-after', 'signal'] }],
+  ['nice', { short: 'n', long: ['adjustment'] }],
+  ['ionice', { short: 'cnpPu', long: ['class', 'classdata', 'pid', 'pgid', 'uid'] }],
+  ['stdbuf', { short: 'ioe', long: ['input', 'output', 'error'] }],
+  ['command', {}],
+  ['builtin', {}],
+]);
+
+function invokesKimiStatement(words: string[]): boolean {
+  const isKimi = (word: string) => word === 'kimi' || word.endsWith('/kimi');
+  for (let index = 0; index < words.length;) {
+    const word = words[index++]!;
+    if (shellKeywords.has(word) || /^[A-Za-z_]\w*=/.test(word)) continue;
+    if (isKimi(word)) return true;
+
+    const name = word.slice(word.lastIndexOf('/') + 1);
+    const shell = shellCommands.has(name);
+    const optionsWithValues = shell ? { short: 'oO' } : wrapperOptionsWithValues.get(name);
+    const lookup = lookupCommands.has(name);
+    if (!optionsWithValues && !lookup) return false;
+
+    let commandLookup = false;
+    while (index < words.length && words[index]!.startsWith('-')) {
+      const option = words[index++]!;
+      if (option === '--') break;
+      const short = !option.startsWith('--');
+      if (shell && short && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(option)) return invokesKimi(words[index] ?? '');
+      if (name === 'command' && short && /[vV]/.test(option)) commandLookup = true;
+      if (short) {
+        const valueAt = Array.from(option.slice(1)).findIndex(flag => optionsWithValues?.short?.includes(flag));
+        if (valueAt === option.length - 2 && valueAt >= 0) index++;
+      } else if (optionsWithValues?.long?.includes(option.slice(2))) {
+        index++;
+      }
+    }
+    if (lookup || commandLookup) return words.slice(index).some(isKimi);
+    if (shell) return false;
+    if (name === 'timeout') index++;
+  }
+  return false;
+}
+
 function invokesKimi(command: string): boolean {
-  const wrapped = /^\s*(?:\S*\/)?(?:bash|zsh|sh)\s+-l?c\s+'([\s\S]*)'\s*$/.exec(command)?.[1];
-  const script = wrapped?.replaceAll("'\\''", "'") ?? command;
-  const statements = script.match(/(?:\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|[^'"\\;&|()\n])+/g) ?? [];
-  const invocation = /^\s*(?:(?:command(?:\s+-[pvV])?|(?:which|type)(?:\s+-[a-zA-Z]+)*)\s+)?(?:"(?:[^"]*\/)?kimi"|'(?:[^']*\/)?kimi'|(?:[^\s'"<>=]*\/)?kimi)(?=$|[\s<>])/;
-  return statements.some(statement => invocation.test(statement));
+  const commandBoundary = /[;&|()\n]/;
+  const redirection = /(?:\d+|&)?(?:<<<|<<-?|<>|<&|>>|>\||>&|>|<)/y;
+  let cursor = 0;
+  let found = false;
+
+  function readFragment(quoted: boolean): string | undefined {
+    const start = cursor;
+    const char = command[cursor++]!;
+    const next = command[cursor];
+    if (char === '\\' && next !== undefined && (!quoted || /[$"`\\\n]/.test(next))) {
+      cursor++;
+      return next === '\n' ? undefined : next;
+    }
+    if (char === '`' || (char === '$' && next === '(')) {
+      if (char === '$') cursor++;
+      readScript(char === '`' ? '`' : ')');
+      return command.slice(start, cursor);
+    }
+    return char;
+  }
+
+  function readWord(end?: ')' | '`'): string | undefined {
+    let word: string | undefined;
+    while (!found && cursor < command.length) {
+      const char = command[cursor]!;
+      if (char === end || /[\s;&|()<>]/.test(char)) break;
+      let fragment: string | undefined;
+      if (char === "'") {
+        const close = command.indexOf("'", cursor + 1);
+        const limit = close === -1 ? command.length : close;
+        fragment = command.slice(cursor + 1, limit);
+        cursor = close === -1 ? limit : close + 1;
+      } else if (char === '"') {
+        cursor++;
+        fragment = '';
+        while (!found && cursor < command.length && command[cursor] !== '"') {
+          fragment += readFragment(true) ?? '';
+        }
+        if (command[cursor] === '"') cursor++;
+      } else {
+        fragment = readFragment(false);
+      }
+      if (fragment !== undefined) word = (word ?? '') + fragment;
+    }
+    return word;
+  }
+
+  function readScript(end?: ')' | '`'): void {
+    const words: string[] = [];
+    let redirectTarget = false;
+    while (!found && cursor < command.length) {
+      const char = command[cursor]!;
+      if (char === end) {
+        cursor++;
+        break;
+      }
+      redirection.lastIndex = cursor;
+      if (redirection.test(command)) {
+        cursor = redirection.lastIndex;
+        redirectTarget = true;
+      } else if (commandBoundary.test(char)) {
+        cursor++;
+        found = invokesKimiStatement(words);
+        words.length = 0;
+        redirectTarget = false;
+        if (!found && char === '(') readScript(')');
+      } else if (/\s/.test(char)) {
+        cursor++;
+      } else {
+        const word = readWord(end);
+        if (word === undefined) continue;
+        if (!redirectTarget) words.push(word);
+        redirectTarget = false;
+      }
+    }
+    found ||= invokesKimiStatement(words);
+  }
+
+  readScript();
+  return found;
 }
 
 function kimiSetup(selection?: KimiRunner): Case[] {
