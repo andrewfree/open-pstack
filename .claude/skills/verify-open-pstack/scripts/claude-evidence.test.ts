@@ -146,6 +146,13 @@ describe('Claude native candidate evidence', () => {
     events.splice(8, 0, ...agent);
     expect((await parseClaudeEvidence(serialize(events), expected)).session.nativeAgents![0]!.completed).toBe(false);
   });
+  test.each([['absent', undefined], ['text', 'Agent launch failed']])('rejects %s Agent result metadata', async (_, metadata) => {
+    const { expected, events } = await fixture(), agent = nativeAgent();
+    agent[2]!.tool_use_result = metadata;
+    agent[2]!.message.content[0].is_error = true;
+    events.splice(8, 0, ...agent);
+    await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Missing Claude Agent result metadata');
+  });
   test('permits a child model different from its parent when native Agent result agrees', async () => {
     const { expected, events } = await fixture(), agent = nativeAgent(); expected.model = 'claude-opus-5-5'; events[2]!.model = expected.model;
     agent.splice(2, 0, event({ type: 'assistant', parent_tool_use_id: 'agent-call', message: { model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'PONG' }] } }));
@@ -411,6 +418,27 @@ describe('Claude native candidate evidence', () => {
     if (value === 'exit-code') shell.tool_use_result.exitCode = 1;
     expect((await parseClaudeEvidence(serialize(events), expected)).session.commands).toEqual([]);
   });
+  test('records a Bash attempt with native exit-1 text without crediting it as successful', async () => {
+    const { expected, events } = await fixture();
+    const command = 'test -e missing-fixture', errorText = 'Exit code 1';
+    const failed = result('failed-shell', errorText, {}, true);
+    failed.tool_use_result = errorText;
+    events.splice(8, 0, use('failed-shell', 'Bash', { command }), failed);
+    const { session } = await parseClaudeEvidence(serialize(events), expected);
+    expect(session.commandAttempts).toEqual(['pwd', command]);
+    expect(session.commands).toEqual(['pwd']);
+  });
+  test('does not count a Bash result without native metadata', async () => {
+    const { expected, events } = await fixture();
+    delete events[7]!.tool_use_result;
+    expect((await parseClaudeEvidence(serialize(events), expected)).session.commands).toEqual([]);
+  });
+  test.each([['null', null], ['array', []], ['number', 1], ['boolean', true]])('rejects malformed Bash result metadata: %s', async (_, metadata) => {
+    const { expected, events } = await fixture(), shell = events[7]!;
+    shell.message.content[0].is_error = true;
+    shell.tool_use_result = metadata;
+    await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Invalid Claude native event object');
+  });
   test('does not count a failed Skill invocation', async () => {
     const { expected, events } = await fixture(); events.splice(5, 1);
     events[4] = result('skill', 'Skill was denied', { success: false }, true);
@@ -454,6 +482,12 @@ describe('Claude native candidate evidence', () => {
   });
   test('rejects a successful-looking result followed by a conflicting failed result', async () => {
     const { expected, events } = await fixture(); events.splice(8, 0, result('shell', 'failed', { interrupted: false }, true));
+    await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Conflicting Claude tool result');
+  });
+  test('rejects conflicting text metadata for the same tool result', async () => {
+    const { expected, events } = await fixture();
+    const failed = result('shell', 'Exit code 1', {}, true);
+    events.splice(7, 1, { ...failed, tool_use_result: 'first error' }, { ...failed, tool_use_result: 'second error' });
     await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Conflicting Claude tool result');
   });
 });

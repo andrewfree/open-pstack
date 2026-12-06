@@ -219,9 +219,13 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
           if (call.result && !Bun.deepEquals(call.result, result)) throw new Error('Conflicting Claude T3 tool result');
           call.result = result;
         }
-        const agent = agents.get(block.tool_use_id);
+        const agent = agents.get(block.tool_use_id), tool = tools.get(block.tool_use_id);
+        if (!agent && !tool) continue;
+        const nativeMetadata = event.tool_use_result;
+        const metadata = nativeMetadata === undefined || typeof nativeMetadata === 'string' ? undefined : object(nativeMetadata);
+        const signature = JSON.stringify([block, nativeMetadata]);
         if (agent) {
-          const metadata = object(event.tool_use_result);
+          if (metadata === undefined) throw new Error('Missing Claude Agent result metadata');
           const agentId = string(metadata.agentId, 'Agent result id'), model = string(metadata.resolvedModel, 'Agent resolved model');
           const async = metadata.isAsync === true;
           if (async && (metadata.status !== 'async_launched' || block.is_error === true)) throw new Error('Invalid Claude Agent async launch');
@@ -232,19 +236,15 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
               if (part.type !== 'text' || typeof part.text !== 'string') throw new Error('Unsupported Claude Agent result content');
               return part.text;
             }).join('\n');
-          const signature = JSON.stringify([block, metadata]);
           if (agent.result && agent.result.signature !== signature) throw new Error('Conflicting Claude Agent result');
           agent.result = { agentId, model, completed: !async && block.is_error !== true && metadata.status === 'completed', output, signature, async, index };
           continue;
         }
-        const tool = tools.get(block.tool_use_id);
         if (!tool) continue;
-        const metadata = object(event.tool_use_result);
-        const success = tool.name === 'Skill'
+        const success = metadata !== undefined && (tool.name === 'Skill'
           ? block.is_error !== true && metadata.success === true && metadata.commandName === tool.input
           : block.is_error === false && metadata.interrupted === false && !metadata.backgroundTaskId
-            && (metadata.exitCode === undefined || metadata.exitCode === 0);
-        const signature = JSON.stringify([block, metadata]);
+            && (metadata.exitCode === undefined || metadata.exitCode === 0));
         if (tool.result && tool.result.signature !== signature) throw new Error('Conflicting Claude tool result');
         tool.result = { success, signature };
       }
