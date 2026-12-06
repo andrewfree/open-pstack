@@ -4,12 +4,14 @@ import { isAbsolute, join, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { assertAllowedWrite, forbiddenCommand, type NativeWritePolicy } from './command-policy.ts';
 import { matchesT3Prompt } from './t3-prompt.ts';
+import { bindsDelegatedCompletion, type T3Completion, type T3NativeCall } from './t3-completion.ts';
 import type { SessionRecord } from './types.ts';
 
 type ObjectValue = Record<string, unknown>;
 export interface CodexAppEvidenceOptions {
   pluginRoot: string; workspace: string; codexHome: string; started: number; prompt: string; parentThreadId: string; model?: string;
   writePolicy?: NativeWritePolicy;
+  completion?: T3Completion;
 }
 /** Failed and unstructured native attempts retain their arguments with an empty result. */
 export interface CodexAppTool { tool: string; arguments: ObjectValue; result: ObjectValue }
@@ -91,6 +93,26 @@ function userPrompts(items: ObjectValue[], expected: Pick<CodexAppEvidenceOption
   }
   return prompts;
 }
+
+function completionPrompts(first: ObjectValue[], second: ObjectValue[], expected: CodexAppEvidenceOptions, completion: T3Completion): string[] {
+  const original = userPrompts(first, expected);
+  const messages = second.filter(item => item.type === 'userMessage');
+  const [message] = messages;
+  const call = (items: ObjectValue[], tool: string): T3NativeCall | undefined => {
+    const matches = items.filter(item => item.type === 'mcpToolCall' && item.tool === tool);
+    if (matches.length !== 1) return;
+    const item = matches[0]!, result = nativeToolResult(item);
+    if (result) return { id: string(item.id, 'completion tool id'), arguments: object(item.arguments), result };
+  };
+  const dispatch = call(first.slice(first.findIndex(item => item.type === 'userMessage') + 1), 'delegate_task');
+  const terminal = message && call(second.slice(second.indexOf(message) + 1), 'task_status');
+  const text = message && itemText(message);
+  if (original.length !== 1 || messages.length !== 1 || text === undefined || !dispatch || !terminal
+    || !bindsDelegatedCompletion(completion, dispatch, terminal, text, 'codex')) {
+    throw new Error('Codex extra user message is not a bound delegated completion');
+  }
+  return [...original, text];
+}
 async function checkFileChanges(changes: unknown, cwd: unknown, policy?: NativeWritePolicy): Promise<void> {
   if (!Array.isArray(changes)) throw new Error('Missing Codex native file changes');
   for (const value of changes) {
@@ -101,7 +123,7 @@ async function checkFileChanges(changes: unknown, cwd: unknown, policy?: NativeW
   }
 }
 
-/** Validates one fresh T3 Codex turn and the rollout reported by its native thread event. */
+/** Validates the fresh T3 Codex thread and the rollout reported by its native thread event. */
 export async function parseCodexAppEvidence(text: string, expected: CodexAppEvidenceOptions): Promise<CodexAppEvidence> {
   if (!Number.isFinite(expected.started) || expected.started <= 0 || !expected.prompt) throw new Error('Invalid Codex evidence request');
   const events = parse(text);
@@ -114,45 +136,59 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
     throw new Error('Codex evidence requires a fresh T3 Code thread');
   }
   if (typeof thread.createdAt !== 'number' || !Number.isFinite(thread.createdAt) || thread.createdAt < Math.floor(expected.started / 1000)) throw new Error('Codex thread predates requested session');
-  const turnStart = one(events.filter(event => event.method === 'turn/started'), 'native turn start');
-  const turnEnd = one(events.filter(event => event.method === 'turn/completed'), 'native turn completion');
-  const turn = object(object(turnStart.params).turn), terminal = object(object(turnEnd.params).turn);
-  const turnId = string(turn.id, 'turn id');
-  identity(terminal.id, turnId, 'terminal turn');
-  if (turn.status !== 'inProgress' || turn.error !== null || terminal.status !== 'completed' || terminal.error !== null) throw new Error('Codex native turn did not complete successfully');
-  if (!(events.indexOf(started) < events.indexOf(turnStart) && events.indexOf(turnStart) < events.indexOf(turnEnd))) throw new Error('Codex native lifecycle is out of order');
+  const starts = events.filter(event => event.method === 'turn/started'), ends = events.filter(event => event.method === 'turn/completed');
+  if (starts.length !== (expected.completion ? 2 : 1) || ends.length !== starts.length) throw new Error('Unexpected Codex native turn count');
+  const turns = starts.map((event, index) => {
+    const turn = object(object(event.params).turn), terminal = object(object(ends[index]!.params).turn);
+    const id = string(turn.id, 'turn id');
+    identity(terminal.id, id, 'terminal turn');
+    if (turn.status !== 'inProgress' || turn.error !== null || terminal.status !== 'completed' || terminal.error !== null) throw new Error('Codex native turn did not complete successfully');
+    return { id, start: events.indexOf(event), end: events.indexOf(ends[index]!) };
+  });
+  if (new Set(turns.map(turn => turn.id)).size !== turns.length
+    || turns.some((turn, i) => (turns[i - 1]?.end ?? events.indexOf(started)) >= turn.start || turn.start >= turn.end)) throw new Error('Codex native lifecycle is out of order');
+  const firstTurn = turns[0]!, turnId = firstTurn.id;
+  const checkTurn = (value: unknown, active: string | undefined, label: string) => {
+    if (active !== undefined) identity(value, active, label);
+    else if (!turns.some(turn => turn.id === value)) throw new Error(`Codex ${label} identity mismatch`);
+  };
   const inventory = events.filter(event => event.method === 'mcpServer/startupStatus/updated');
   let mcpStarting = false, mcpReady = false;
   for (const event of inventory) {
     const params = object(event.params);
     identity(params.threadId, sessionId, 'MCP inventory thread');
+    const index = events.indexOf(event);
     if (event.truncated === true || params.truncated === true || params.name !== 't3-code'
       || params.error !== null || params.failureReason !== null || params.status !== 'starting' && params.status !== 'ready'
-      || events.indexOf(event) <= events.indexOf(started) || events.indexOf(event) >= events.indexOf(turnEnd)) throw new Error('Codex MCP inventory must contain only healthy t3-code');
+      || index <= events.indexOf(started) || index >= turns.at(-1)!.end) throw new Error('Codex MCP inventory must contain only healthy t3-code');
+    if (index >= firstTurn.end && !mcpReady) throw new Error('Missing Codex MCP startup inventory');
     if (params.status === 'starting') mcpStarting = true;
     if (params.status === 'ready') { if (!mcpStarting) throw new Error('Codex MCP inventory is out of order'); mcpReady = true; }
   }
   if (!mcpStarting || !mcpReady) throw new Error('Missing Codex MCP startup inventory');
-  const items: ObjectValue[] = [], itemIds = new Set<string>(), pending = new Map<string, ObjectValue>();
+  const items: ObjectValue[] = [], secondItems: ObjectValue[] = [], itemIds = new Set<string>(), pending = new Map<string, ObjectValue>();
   for (const [index, event] of events.entries()) {
+    const active = turns.find(turn => index >= turn.start && index <= turn.end);
+    const activeId = expected.completion ? active?.id : turnId;
+    if (expected.completion && active?.end === index && pending.size) throw new Error('Pending Codex items at native turn completion');
     if (event.params !== undefined) {
       const params = object(event.params);
       if (params.threadId !== undefined) identity(params.threadId, sessionId, 'native thread');
-      if (params.turnId !== undefined) identity(params.turnId, turnId, 'native turn');
+      if (params.turnId !== undefined) checkTurn(params.turnId, activeId, 'native turn');
       if (params.turn !== undefined) {
-        const value = object(params.turn); identity(value.id, turnId, 'native turn');
-        if (value.rootTurnId !== undefined) identity(value.rootTurnId, turnId, 'native root turn');
+        const value = object(params.turn); checkTurn(value.id, activeId, 'native turn');
+        if (value.rootTurnId !== undefined) identity(value.rootTurnId, string(value.id, 'native turn id'), 'native root turn');
       }
       if (typeof event.method === 'string' && /^(item|turn)\//.test(event.method)) {
         identity(params.threadId, sessionId, 'native event thread');
-        if (event.method.startsWith('item/')) identity(params.turnId, turnId, 'native event turn');
+        if (event.method.startsWith('item/')) checkTurn(params.turnId, activeId, 'native event turn');
       }
       if (event.method === 'item/fileChange/patchUpdated') {
-        if (event.truncated === true || params.truncated === true || index <= events.indexOf(turnStart) || index >= events.indexOf(turnEnd)) throw new Error('Incomplete Codex native file change evidence');
+        if (event.truncated === true || params.truncated === true || !active || index <= active.start || index >= active.end) throw new Error('Incomplete Codex native file change evidence');
         await checkFileChanges(params.changes, thread.cwd, expected.writePolicy);
       }
       if (event.method === 'item/started' || event.method === 'item/completed') {
-        if (index <= events.indexOf(turnStart) || index >= events.indexOf(turnEnd)) throw new Error('Codex item outside native turn');
+        if (!active || index <= active.start || index >= active.end) throw new Error('Codex item outside native turn');
         if (event.truncated === true || params.truncated === true) {
           if (event.method === 'item/started') throw new Error('Truncated Codex native item start');
           const id = params.item === undefined ? undefined : object(params.item).id;
@@ -176,16 +212,19 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
         if (prior && (prior.type !== item.type || prior.type === 'mcpToolCall' && (prior.server !== item.server || prior.tool !== item.tool || !isDeepStrictEqual(prior.arguments, item.arguments)))) throw new Error('Codex native tool changed between start and completion');
         pending.delete(id);
         itemIds.add(id); items.push(item);
+        if (active !== firstTurn) secondItems.push(item);
       }
     }
     if (event.result !== undefined) {
       const result = object(event.result);
       if (result.thread !== undefined) identity(object(result.thread).id, sessionId, 'response thread');
-      if (result.turn !== undefined) identity(object(result.turn).id, turnId, 'response turn');
+      if (result.turn !== undefined) checkTurn(object(result.turn).id, activeId, 'response turn');
     }
   }
   if ([...pending.values()].some(item => item.type === 'mcpToolCall' && item.server === 't3-code' && item.tool === 'delegate_task')) throw new Error('Missing Codex delegate_task completion');
-  const nativePrompts = userPrompts(items, expected);
+  const nativePrompts = expected.completion
+    ? completionPrompts(items.slice(0, items.length - secondItems.length), secondItems, expected, expected.completion)
+    : userPrompts(items, expected);
   const codexHome = await realpath(expected.codexHome);
   const homeReplies = events.filter(event => event.result !== undefined && object(event.result).codexHome !== undefined);
   if (homeReplies.length) {
@@ -201,22 +240,28 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
   if (meta.originator !== 'T3 Code' || typeof meta.timestamp !== 'string' || !Number.isFinite(Date.parse(meta.timestamp)) || Date.parse(meta.timestamp) < Math.floor(expected.started / 1000) * 1000) {
     throw new Error('Codex rollout is not from the fresh T3 Code session');
   }
-  const taskEvents = rows.filter(row => row.type === 'event_msg').map(row => object(row.payload));
-  const taskStart = one(taskEvents.filter(payload => payload.type === 'task_started'), 'rollout task start');
-  const taskEnd = one(taskEvents.filter(payload => payload.type === 'task_complete'), 'rollout task completion');
-  for (const task of [taskStart, taskEnd]) identity(task.turn_id, turnId, 'rollout task turn');
-  if (taskEvents.indexOf(taskStart) >= taskEvents.indexOf(taskEnd)) throw new Error('Codex rollout lifecycle is out of order');
+  const taskRows = (type: string) => rows.filter(row => row.type === 'event_msg' && object(row.payload).type === type);
+  const taskStarts = taskRows('task_started'), taskEnds = taskRows('task_complete');
+  if (taskStarts.length !== turns.length || taskEnds.length !== turns.length) throw new Error('Unexpected Codex rollout task count');
+  const rolloutTurns = turns.map(({ id }, index) => {
+    const start = taskStarts[index]!, end = taskEnds[index]!;
+    for (const task of [start, end]) identity(object(task.payload).turn_id, id, 'rollout task turn');
+    return { id, start: rows.indexOf(start), end: rows.indexOf(end) };
+  });
+  if (rolloutTurns.some((turn, i) => (rolloutTurns[i - 1]?.end ?? -1) >= turn.start || turn.start >= turn.end)) throw new Error('Codex rollout lifecycle is out of order');
   const pluginRoot = await inside(expected.pluginRoot, codexHome), workspace = await realpath(expected.workspace);
   const prompts: string[] = [], skills: CodexAppEvidence['skills'] = [];
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
+    const active = rolloutTurns.find(turn => index >= turn.start && index <= turn.end);
+    const activeId = expected.completion ? active?.id : turnId;
     const payload = object(row.payload);
     if (expected.model !== undefined && row.type === 'turn_context' && payload.model !== undefined) identity(payload.model, expected.model, 'rollout model');
     for (const [key, value] of Object.entries(payload)) {
-      if (key === 'turn_id' || key === 'root_turn_id') identity(value, turnId, 'rollout turn');
+      if (key === 'turn_id' || key === 'root_turn_id') checkTurn(value, activeId, 'rollout turn');
       if (key === 'thread_id') identity(value, sessionId, 'rollout thread');
     }
     const metadata = payload.internal_chat_message_metadata_passthrough === undefined ? undefined : object(payload.internal_chat_message_metadata_passthrough);
-    if (metadata?.turn_id !== undefined) identity(metadata.turn_id, turnId, 'rollout message turn');
+    if (metadata?.turn_id !== undefined) checkTurn(metadata.turn_id, activeId, 'rollout message turn');
     if (row.type !== 'response_item' || payload.type !== 'message' || payload.role !== 'user' || !Array.isArray(payload.content)) continue;
     const kinds = metadata?.content_item_kinds;
     if (!Array.isArray(kinds)) continue;
@@ -224,7 +269,8 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
     for (const [index, part] of payload.content.entries()) {
       const kind = kinds[index];
       if (kind !== 'user.text' && kind !== 'skills.selected_skill_instructions') continue;
-      identity(metadata?.turn_id, turnId, 'rollout evidence turn');
+      if (activeId === undefined) throw new Error('Codex rollout evidence outside a native turn');
+      identity(metadata?.turn_id, activeId, 'rollout evidence turn');
       const content = object(part), body = string(content.text, 'rollout message text');
       if (kind === 'user.text') { prompts.push(body); continue; }
       const match = /^<skill>\n<name>([^<>\n]+)<\/name>\n<path>([^<>\n]+)<\/path>\n([\s\S]*)\n<\/skill>$/.exec(body);

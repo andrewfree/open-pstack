@@ -51,7 +51,7 @@ afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { rec
 async function asyncFixture() {
   const f = await fixture(), taskId = 'owned-task', title = 'Bound PONG lane';
   const route = { taskId, childThreadId: 'child-thread', childRunId: 'child-run', providerInstanceId: 'verify_claude', model: 'claude-opus-5-5' };
-  const dispatched = { ...delegation(), arguments: { mode: 'async', task: 'Reply PONG', title, clientRequestId: 'one-task' },
+  const dispatched: Event = { ...delegation(), arguments: { mode: 'async', task: 'Reply PONG', title, clientRequestId: 'one-task' },
     result: { structuredContent: { ...route, status: 'running' } } };
   const terminal: Event = { ...delegation('status'), tool: 'task_status', arguments: { taskId }, result: { structuredContent: { ...route,
     status: 'completed', workState: 'result_available', hasPendingChildRuns: false, hasPendingQuestion: false, pendingApproval: null,
@@ -64,6 +64,42 @@ async function asyncFixture() {
 }
 
 describe('Codex app native evidence', () => {
+  test.each(['accepted', 'another child', 'another lane', 'new prompt', 'different rollout prompt', 'forbidden command', 'third turn'])
+    ('checks both native turns of a T3 completion delivery (%s)', async shape => {
+      const f = await asyncFixture(), next = 'delivery-turn';
+      const terminal = f.terminal.result.structuredContent;
+      const target = { providerInstanceId: terminal.providerInstanceId, model: terminal.model };
+      f.dispatched.arguments.target = target;
+      const completion = { taskId: terminal.taskId, title: f.dispatched.arguments.title, summary: terminal.summary, target };
+      const text = `Delegated task ${shape === 'another child' ? 'foreign' : terminal.taskId} (${completion.title}) in child thread ${terminal.childThreadId} [completed]:\nPONG`;
+      f.notification.content[0]!.text = text;
+      if (shape === 'another lane') terminal.model = 'foreign';
+      const laterItem = (item: Event): Event => ({ method: 'item/completed', params: { threadId: sessionId, turnId: next, item } });
+      const laterTurn = (method: string, status: string, id = next) => ({ method, params: { threadId: sessionId, turn: { id, rootTurnId: id, status, error: null } } });
+      f.events.splice(-3, 2);
+      f.events.push(laterTurn('turn/started', 'inProgress'), laterItem(f.notification),
+        ...(shape === 'new prompt' ? [laterItem({ ...f.notification, id: 'new', content: [{ type: 'text', text: 'Do more work' }] })] : []),
+        laterItem(f.terminal), laterItem({ id: 'later-command', type: 'commandExecution', command: shape === 'forbidden command' ? 'gh pr create' : 'ls', status: 'completed', exitCode: 0 }),
+        laterTurn('turn/completed', 'completed'));
+      if (shape === 'third turn') f.events.push(laterTurn('turn/started', 'inProgress', 'third'), laterTurn('turn/completed', 'completed', 'third'));
+      const rollout = (type: string) => ({ type: 'event_msg', payload: { type, turn_id: next, root_turn_id: next } });
+      const prompt = message(shape === 'different rollout prompt' ? 'Do more work' : text, 'user.text');
+      prompt.payload.internal_chat_message_metadata_passthrough.turn_id = next;
+      f.rows.splice(-2, 1);
+      f.rows.push(rollout('task_started'), prompt, rollout('task_complete'));
+      await f.save();
+      const check = parseCodexAppEvidence(serialize(f.events), { ...f.expected, completion });
+      if (shape === 'accepted') {
+        const evidence = await check;
+        expect(evidence.session.skills).toEqual(['pstack:principle-prove-it-works']);
+        expect(evidence.session.commands).toEqual(['/bin/zsh -lc pwd', 'ls']);
+        expect(evidence.toolCalls.map(call => call.tool)).toEqual(['delegate_task', 'task_status']);
+      } else {
+        await expect(check).rejects.toThrow(
+          shape === 'forbidden command' ? 'Forbidden command' : shape === 'different rollout prompt' ? 'rollout request differs'
+            : shape === 'third turn' ? 'native turn count' : 'delegated completion');
+      }
+    });
   test('binds an async completion notification to the original delegate and later terminal status in both streams', async () => {
     const f = await asyncFixture();
     const evidence = await parseCodexAppEvidence(serialize(f.events), f.expected);
