@@ -177,15 +177,35 @@ test('rejects extra T3 threads and preserves raw records before rejecting them',
   expect(await readFile(raw, 'utf8')).toContain('other-child');
   expect(await readFile(output, 'utf8')).toBe('{"id":1,"type":"system","subtype":"init"}\n');
 });
+const offer = (text: unknown) => [{ type: 'prompt.offer', message: { type: 'user', parent_tool_use_id: null, message: { role: 'user', content: text } } }];
+const provenanceStamp = `[T3 Code: the agent in T3 thread "${request.parentThreadId}" sent this message, not the user.]`;
+const wrappedTask = `Act as the test sub-agent for this task.\n\n${request.task}`;
+
+test.each([
+  ['bare', request.task],
+  ['wrapped', wrappedTask],
+])('accepts the parent-stamped %s Claude native prompt', (_kind, task) => {
+  expect(() => validateClaudePrompt(offer(`${provenanceStamp}\n\n${task}`), request.task, request.parentThreadId)).not.toThrow();
+});
+test.each([
+  ['another prefix', `Other prefix\n\n${request.task}`],
+  ['another thread', `${provenanceStamp.replace('"parent"', '"other"')}\n\n${request.task}`],
+  ['an empty thread', `${provenanceStamp.replace('"parent"', '""')}\n\n${request.task}`],
+  ['two stamps', `${provenanceStamp}\n\n${provenanceStamp}\n\n${request.task}`],
+  ['text after the stamp', `${provenanceStamp}\n\nExtra\n\n${request.task}`],
+  ['an altered task', `${provenanceStamp}\n\n${request.task} Extra`],
+  ['no blank line', `${provenanceStamp}\n${request.task}`],
+])('rejects a Claude native prompt with %s', (_kind, text) => {
+  expect(() => validateClaudePrompt(offer(text), request.task, request.parentThreadId)).toThrow('exact case');
+});
 test('requires exactly the logged native Claude user prompt, including the app test wrapper', () => {
-  const offer = (text: unknown) => [{ type: 'prompt.offer', message: { type: 'user', parent_tool_use_id: null, message: { role: 'user', content: text } } }];
-  expect(() => validateClaudePrompt(offer(request.task), request.task)).not.toThrow();
-  expect(() => validateClaudePrompt(offer(`Act as the test sub-agent for this task.\n\n${request.task}`), request.task)).not.toThrow();
-  expect(() => validateClaudePrompt(offer([{ type: 'text', text: request.task }]), request.task)).not.toThrow();
+  expect(() => validateClaudePrompt(offer(request.task), request.task, request.parentThreadId)).not.toThrow();
+  expect(() => validateClaudePrompt(offer(`Act as the test sub-agent for this task.\n\n${request.task}`), request.task, request.parentThreadId)).not.toThrow();
+  expect(() => validateClaudePrompt(offer([{ type: 'text', text: request.task }]), request.task, request.parentThreadId)).not.toThrow();
   for (const offers of [[], offer('different task'), [...offer(request.task), ...offer(request.task)], offer(undefined)]) {
-    expect(() => validateClaudePrompt(offers, request.task)).toThrow('exact case');
+    expect(() => validateClaudePrompt(offers, request.task, request.parentThreadId)).toThrow('exact case');
   }
-  expect(() => validateClaudePrompt(offer(undefined), undefined)).toThrow();
+  expect(() => validateClaudePrompt(offer(undefined), undefined, request.parentThreadId)).toThrow();
 });
 test('keeps every eligible nested Claude model and effort from the fresh catalog', () => {
   const r = capabilities();

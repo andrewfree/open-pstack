@@ -8,6 +8,7 @@ import { parseClaudeEvidence } from './claude-evidence.ts';
 import { parseCodexAppEvidence } from './codex-app-evidence.ts';
 import { parseSession } from './harness.ts';
 import { removeCodexHome } from './isolation.ts';
+import { matchesT3Prompt } from './t3-prompt.ts';
 import type { NativeWritePolicy } from './command-policy.ts';
 import type { SessionRecord } from './types.ts';
 
@@ -192,13 +193,13 @@ export async function nativeMessages(logs: string, identity: { threadId: string;
     prompts: selected.filter(r => !r.incoming && r.message.type === 'prompt.offer').map(r => r.message) };
 }
 
-export function validateClaudePrompt(prompts: JsonObject[], task: unknown): void {
+export function validateClaudePrompt(prompts: JsonObject[], task: unknown, parentThreadId: string): void {
   const user = prompts[0]?.message;
   const content = user?.message?.content;
   const text = typeof content === 'string' ? content
     : Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' ? content[0].text : undefined;
   if (typeof task !== 'string' || !task || typeof text !== 'string' || prompts.length !== 1 || user?.type !== 'user' || user.message?.role !== 'user' || user.parent_tool_use_id !== null
-    || !(text === task || text === `Act as the test sub-agent for this task.\n\n${task}`)) throw new Error('Claude native prompt does not match this exact case request');
+    || !matchesT3Prompt(text, task, parentThreadId)) throw new Error('Claude native prompt does not match this exact case request');
 }
 
 export function validateClaudeLaunch(native: string, launches: JsonObject[], model: string, binary: string, effort?: string): void {
@@ -377,7 +378,7 @@ export class T3App {
     if (failures.length) throw new Error(failures.join('; '));
   }
 
-  private async claudeChild(native: string, routes: AppRouteEvidence[], c: AppCase): Promise<string[]> {
+  private async claudeChild(native: string, routes: AppRouteEvidence[], c: AppCase, parentThreadId: string): Promise<string[]> {
     const calls = native.trim().split('\n').map(line => JSON.parse(line))
       .filter(e => e.method === 'item/completed' && e.params?.item?.type === 'mcpToolCall' && e.params.item.server === 't3-code' && e.params.item.tool === 'delegate_task')
       .map(e => e.params.item);
@@ -390,7 +391,7 @@ export class T3App {
     if (typeof effort !== 'string') throw new Error('Claude child request lacks effort');
     if (!routes.some(route => route.providerInstanceId === this.config.verifyClaudeProviderId && route.model === child.model && route.efforts.includes(effort))) throw new Error('Claude child model/effort was absent from the fresh app catalog');
     validateClaudeLaunch(childLog.native, childLog.launches, child.model, this.launcher('claude'), effort);
-    validateClaudePrompt(childLog.prompts, call.arguments?.task);
+    validateClaudePrompt(childLog.prompts, call.arguments?.task, parentThreadId);
     await parseClaudeEvidence(childLog.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, started: c.started, model: child.model, writePolicy: c.writePolicy });
     const terminal = childLog.native.trim().split('\n').map(line => JSON.parse(line)).find(e => e.type === 'result');
     if (terminal?.result?.trim() !== 'PONG') throw new Error('Claude native child did not return PONG');
@@ -453,14 +454,14 @@ export class T3App {
     const evidence = [raw, binding, caseLaunches];
     if (c.harness === 'claude') {
       validateClaudeLaunch(collected.native, collected.launches, request.target.model, this.launcher('claude'));
-      validateClaudePrompt(collected.prompts, request.task);
+      validateClaudePrompt(collected.prompts, request.task, request.parentThreadId);
       const native = await parseClaudeEvidence(collected.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, started: c.started, model: request.target.model, writePolicy: c.writePolicy });
       if (native.cliVersion !== c.cliVersion.split(/\s/)[0]) throw new Error('Claude native CLI version changed since candidate preparation');
       return { evidence, record: { ...parseSession('claude', collected.native, 0, c.started), skills: native.session.skills, commands: native.session.commands } };
     }
-    evidence.push(...await this.claudeChild(collected.native, routes, c));
+    evidence.push(...await this.claudeChild(collected.native, routes, c, identity.threadId));
     const native = await parseCodexAppEvidence(collected.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, codexHome: c.env.CODEX_HOME!, started: c.started,
-      prompt: request.task, model: request.target.model, writePolicy: c.writePolicy }).catch((error: Error) => {
+      prompt: request.task, parentThreadId: request.parentThreadId, model: request.target.model, writePolicy: c.writePolicy }).catch((error: Error) => {
       if (!error.message.includes('escaped isolated candidate')) throw error;
       throw new Error(`${error.message}; T3 may still be serving the Codex verification instance from an app-server started outside this run, so wait for its idle release or restart T3`);
     });
