@@ -3,11 +3,12 @@ import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { assertAllowedWrite, forbiddenCommand, type NativeWritePolicy } from './command-policy.ts';
+import { matchesT3Prompt } from './t3-prompt.ts';
 import type { SessionRecord } from './types.ts';
 
 type ObjectValue = Record<string, unknown>;
 export interface CodexAppEvidenceOptions {
-  pluginRoot: string; workspace: string; codexHome: string; started: number; prompt: string; model?: string;
+  pluginRoot: string; workspace: string; codexHome: string; started: number; prompt: string; parentThreadId: string; model?: string;
   writePolicy?: NativeWritePolicy;
 }
 /** Failed and unstructured native attempts retain their arguments with an empty result. */
@@ -57,11 +58,11 @@ function nativeToolResult(item: ObjectValue): ObjectValue | undefined {
   if ((result.isError !== undefined && result.isError !== false) || result.structuredContent == null) return;
   return object(result.structuredContent);
 }
-function userPrompts(items: ObjectValue[], expected: string): string[] {
+function userPrompts(items: ObjectValue[], expected: Pick<CodexAppEvidenceOptions, 'prompt' | 'parentThreadId'>): string[] {
   const messages = items.filter(item => item.type === 'userMessage');
   if (!messages.length) throw new Error('Missing Codex native user request');
   const prompts = messages.map(itemText);
-  if (prompts[0] !== expected && prompts[0] !== `Act as the test sub-agent for this task.\n\n${expected}`) throw new Error('Codex native request does not match delegated prompt');
+  if (!matchesT3Prompt(prompts[0]!, expected.prompt, expected.parentThreadId)) throw new Error('Codex native request does not match delegated prompt');
   const notified = new Set<string>();
   for (const message of messages.slice(1)) {
     const notification = itemText(message), position = items.indexOf(message);
@@ -184,7 +185,7 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
     }
   }
   if ([...pending.values()].some(item => item.type === 'mcpToolCall' && item.server === 't3-code' && item.tool === 'delegate_task')) throw new Error('Missing Codex delegate_task completion');
-  const nativePrompts = userPrompts(items, expected.prompt);
+  const nativePrompts = userPrompts(items, expected);
   const codexHome = await realpath(expected.codexHome);
   const homeReplies = events.filter(event => event.result !== undefined && object(event.result).codexHome !== undefined);
   if (homeReplies.length) {

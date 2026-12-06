@@ -25,7 +25,7 @@ async function fixture(): Promise<{ expected: CodexAppEvidenceOptions; events: E
   const path = join(codexHome, 'sessions/2026/10/14', `rollout-2026-10-14T00-51-07-${sessionId}.jsonl`);
   await mkdir(join(skillPath, '..'), { recursive: true }); await writeFile(skillPath, source);
   await mkdir(join(path, '..'), { recursive: true });
-  const expected = { pluginRoot, workspace, codexHome, started: 1000, prompt: 'Load the installed skill and run pwd.' };
+  const expected = { pluginRoot, workspace, codexHome, started: 1000, prompt: 'Load the installed skill and run pwd.', parentThreadId: 'parent' };
   const prompt = `Act as the test sub-agent for this task.\n\n${expected.prompt}`;
   const rows = [
     { type: 'session_meta', payload: { id: sessionId, session_id: sessionId, originator: 'T3 Code', timestamp: '2026-10-14T07:51:07.687Z' } },
@@ -214,6 +214,43 @@ describe('Codex app native evidence', () => {
     if (kind === 'another-turn') f.events[7]!.params.turn.id = 'other';
     if (kind === 'duplicate') f.events.push(f.events[7]!);
     await expect(parseCodexAppEvidence(serialize(f.events), f.expected)).rejects.toThrow();
+  });
+  test.each([
+    ['bare', ''],
+    ['wrapped', 'Act as the test sub-agent for this task.\n\n'],
+  ])('accepts the parent-stamped %s Codex native prompt and rollout', async (_kind, wrapper) => {
+    const f = await fixture(), parentThreadId = 'thread:delegated-task:command%3Amcp%3Aparent';
+    const stamp = `[T3 Code: the agent in T3 thread "${parentThreadId}" sent this message, not the user.]`;
+    const prompt = `${stamp}\n\n${wrapper}${f.expected.prompt}`;
+    f.events[5]!.params.item.content[0].text = prompt;
+    f.rows[2] = message(prompt, 'user.text');
+    await f.save();
+    expect((await parseCodexAppEvidence(serialize(f.events), { ...f.expected, parentThreadId })).sessionId).toBe(sessionId);
+  });
+  test.each([
+    ['another prefix', (_stamp: string, task: string) => `Other prefix\n\n${task}`],
+    ['another thread', (stamp, task) => `${stamp.replace('"parent"', '"other"')}\n\n${task}`],
+    ['an empty thread', (stamp, task) => `${stamp.replace('"parent"', '""')}\n\n${task}`],
+    ['two stamps', (stamp, task) => `${stamp}\n\n${stamp}\n\n${task}`],
+    ['text after the stamp', (stamp, task) => `${stamp}\n\nExtra\n\n${task}`],
+    ['an altered task', (stamp, task) => `${stamp}\n\n${task} Extra`],
+    ['no blank line', (stamp, task) => `${stamp}\n${task}`],
+    ['CRLF separators', (stamp, task) => `${stamp}\r\n\r\n${task}`],
+    ['leading whitespace', (stamp, task) => ` ${stamp}\n\n${task}`],
+    ['trailing whitespace', (stamp, task) => `${stamp}\n\n${task} `],
+    ['two blank lines', (stamp, task) => `${stamp}\n\n\n${task}`],
+    ['a full-width bracket', (stamp, task) => `［${stamp.slice(1)}\n\n${task}`],
+    ['curly quotes', (stamp, task) => `${stamp.replace('"parent"', '“parent”')}\n\n${task}`],
+    ['a nonbreaking space', (stamp, task) => `${stamp.replace('T3 Code', 'T3\u00a0Code')}\n\n${task}`],
+    ['a zero-width space', (stamp, task) => `${stamp.replace('parent', 'par\u200bent')}\n\n${task}`],
+  ])('rejects a Codex native prompt with %s even when the rollout agrees', async (_kind, makePrompt) => {
+    const f = await fixture(), parentThreadId = 'parent';
+    const stamp = '[T3 Code: the agent in T3 thread "parent" sent this message, not the user.]';
+    const prompt = makePrompt(stamp, f.expected.prompt);
+    f.events[5]!.params.item.content[0].text = prompt;
+    f.rows[2] = message(prompt, 'user.text');
+    await f.save();
+    await expect(parseCodexAppEvidence(serialize(f.events), { ...f.expected, parentThreadId })).rejects.toThrow('delegated prompt');
   });
   test.each(['wrong', 'substring', 'different-wrapper'])('rejects %s request binding', async kind => {
     const f = await fixture();
