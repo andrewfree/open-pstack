@@ -146,6 +146,13 @@ describe('Claude native candidate evidence', () => {
     events.splice(8, 0, ...agent);
     expect((await parseClaudeEvidence(serialize(events), expected)).session.nativeAgents![0]!.completed).toBe(false);
   });
+  test.each([['absent', undefined], ['text', 'Agent launch failed']])('rejects %s Agent result metadata', async (_, metadata) => {
+    const { expected, events } = await fixture(), agent = nativeAgent();
+    agent[2]!.tool_use_result = metadata;
+    agent[2]!.message.content[0].is_error = true;
+    events.splice(8, 0, ...agent);
+    await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Missing Claude Agent result metadata');
+  });
   test('permits a child model different from its parent when native Agent result agrees', async () => {
     const { expected, events } = await fixture(), agent = nativeAgent(); expected.model = 'claude-opus-5-5'; events[2]!.model = expected.model;
     agent.splice(2, 0, event({ type: 'assistant', parent_tool_use_id: 'agent-call', message: { model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'PONG' }] } }));
@@ -411,6 +418,27 @@ describe('Claude native candidate evidence', () => {
     if (value === 'exit-code') shell.tool_use_result.exitCode = 1;
     expect((await parseClaudeEvidence(serialize(events), expected)).session.commands).toEqual([]);
   });
+  test('records a Bash attempt with native exit-1 text without crediting it as successful', async () => {
+    const { expected, events } = await fixture();
+    const command = 'test -e missing-fixture', errorText = 'Exit code 1';
+    const failed = result('failed-shell', errorText, {}, true);
+    failed.tool_use_result = errorText;
+    events.splice(8, 0, use('failed-shell', 'Bash', { command }), failed);
+    const { session } = await parseClaudeEvidence(serialize(events), expected);
+    expect(session.commandAttempts).toEqual(['pwd', command]);
+    expect(session.commands).toEqual(['pwd']);
+  });
+  test('does not count a Bash result without native metadata', async () => {
+    const { expected, events } = await fixture();
+    delete events[7]!.tool_use_result;
+    expect((await parseClaudeEvidence(serialize(events), expected)).session.commands).toEqual([]);
+  });
+  test.each([['null', null], ['array', []], ['number', 1], ['boolean', true]])('rejects malformed Bash result metadata: %s', async (_, metadata) => {
+    const { expected, events } = await fixture(), shell = events[7]!;
+    shell.message.content[0].is_error = true;
+    shell.tool_use_result = metadata;
+    await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Invalid Claude native event object');
+  });
   test('does not count a failed Skill invocation', async () => {
     const { expected, events } = await fixture(); events.splice(5, 1);
     events[4] = result('skill', 'Skill was denied', { success: false }, true);
@@ -455,5 +483,65 @@ describe('Claude native candidate evidence', () => {
   test('rejects a successful-looking result followed by a conflicting failed result', async () => {
     const { expected, events } = await fixture(); events.splice(8, 0, result('shell', 'failed', { interrupted: false }, true));
     await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Conflicting Claude tool result');
+  });
+  test('rejects conflicting text metadata for the same tool result', async () => {
+    const { expected, events } = await fixture();
+    const failed = result('shell', 'Exit code 1', {}, true);
+    events.splice(7, 1, { ...failed, tool_use_result: 'first error' }, { ...failed, tool_use_result: 'second error' });
+    await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Conflicting Claude tool result');
+  });
+});
+
+test('selected proxy case binds native T3 calls and rejects unrelated MCP tools', async () => {
+  const { expected, events } = await fixture();
+  const name = 'mcp__t3-code__orchestrator_capabilities', args = { search: 'kimi-k3.1-pro' };
+  const catalog = { providers: [{ providerInstanceId: 'proxy' }] };
+  events.splice(8, 0, use('t3-call', name, args), result('t3-call', JSON.stringify(catalog), {}));
+  await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Forbidden MCP tool');
+  const proxyCase = { ...expected, allowT3Proxy: true };
+  expect((await parseClaudeEvidence(serialize(events), proxyCase)).session.appTools).toEqual([
+    { tool: 'orchestrator_capabilities', arguments: args, result: catalog },
+  ]);
+  events[9]!.message.content[0].is_error = true;
+  expect((await parseClaudeEvidence(serialize(events), proxyCase)).session.appTools?.[0]?.result).toEqual({});
+  events[8]!.message.content[0].name = 'mcp__other__orchestrator_capabilities';
+  await expect(parseClaudeEvidence(serialize(events), proxyCase)).rejects.toThrow('Forbidden MCP tool');
+});
+
+describe('selected proxy completion delivery', () => {
+  async function deliveryFixture() {
+    const { expected, events } = await fixture();
+    const init = events.find(event => event.subtype === 'init')!;
+    const terminal = events.find(event => event.type === 'result')!;
+    const catalog = 'mcp__t3-code__orchestrator_capabilities';
+    const dispatch = 'mcp__t3-code__delegate_task';
+    const status = 'mcp__t3-code__task_status';
+    const catalogArgs = { search: 'kimi-k3.1-pro' }, statusArgs = { taskId: 'child-task' };
+    events.splice(events.indexOf(terminal), 0, use('catalog', catalog, catalogArgs), result('catalog', '{}', {}),
+      use('dispatch', dispatch, { mode: 'async' }), result('dispatch', '{}', {}));
+    events.push(init, use('status', status, statusArgs), result('status', '{}', {}), terminal);
+    const completionCalls = new Map([
+      ['dispatch', { name: dispatch, turn: 1 }],
+      ['status', { name: status, turn: 2 }],
+    ]);
+    return { expected: { ...expected, allowT3Proxy: true, completionCalls }, events, terminal, status, statusArgs };
+  }
+
+  test('records the original Kimi catalog and dispatch and the bound completion result', async () => {
+    const { expected, events } = await deliveryFixture();
+    const { session } = await parseClaudeEvidence(serialize(events), expected);
+    expect(session.appTools?.map(call => call.tool)).toEqual(['orchestrator_capabilities', 'delegate_task', 'task_status']);
+  });
+
+  test.each(['delegate_task', 'task_status', 'orchestrator_capabilities'])('rejects an extra %s call in run 2', async tool => {
+    const { expected, events } = await deliveryFixture();
+    events.splice(-1, 0, use('extra', `mcp__t3-code__${tool}`, {}), result('extra', '{}', {}));
+    await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Forbidden MCP tool');
+  });
+
+  test('rejects reuse of a run-1 proxy id by the bound run-2 call', async () => {
+    const { expected, events, terminal, status, statusArgs } = await deliveryFixture();
+    events.splice(events.indexOf(terminal), 0, use('status', status, statusArgs), result('status', '{}', {}));
+    await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Reused Claude T3 tool id across native turns');
   });
 });

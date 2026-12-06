@@ -37,7 +37,7 @@ export interface Receipt {
   sessions: number; wide?: string;
   installations: Installation[]; observations: Observation[];
   selfTest: boolean; artifactRoot: string; publisherRevision?: string; failure?: string;
-  commentUrl?: string; status?: 'success' | 'failure'; cleanup: string; started: string;
+  commentUrl?: string; status?: 'success' | 'failure'; cleanup: string; marketplaceRefreshes?: string[]; started: string;
 }
 export interface GitHub {
   pull(pr: number): Promise<Pull>;
@@ -45,6 +45,7 @@ export interface GitHub {
   comment(pr: number, body: string): Promise<string>;
   status(sha: string, state: 'success' | 'failure', target: string, description: string): Promise<void>;
 }
+export interface AppRouteEvidence { providerInstanceId: string; model: string; efforts: string[]; options?: unknown[] }
 export interface SessionRecord {
   harness: Harness; exitCode: number; started: number;
   skills: string[];
@@ -52,7 +53,7 @@ export interface SessionRecord {
   tools: { name: string; id: string; input: Record<string, any>; parent: string | null; result?: string; failed: boolean }[];
   context: string[];
   appTools?: { tool: string; arguments: Record<string, unknown>; result: Record<string, unknown> }[];
-  appRoutes?: { providerInstanceId: string; model: string; efforts: string[] }[];
+  appRoutes?: AppRouteEvidence[];
 }
 export interface Driver {
   preflight(receipt: Receipt): Promise<void>;

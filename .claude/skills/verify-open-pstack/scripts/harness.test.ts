@@ -245,7 +245,10 @@ describe('isolated harness boundaries', () => {
       if (!failInstall) expect(await readFile(join(root, 'sessions', harness, 'project-skill/doctor.jsonl'), 'utf8')).toBe('retained raw native evidence');
     }
   });
-  test.each([['claude', false], ['claude', true], ['codex', false], ['codex', true]] as const)('%s setup interruption restores exact bytes or forbids publication (restore failure=%s)', async (harness, failRestore) => {
+  test.each([
+    ['claude', 'setup', false], ['claude', 'setup', true], ['codex', 'setup', false], ['codex', 'setup', true],
+    ['claude', 'kimi-cliproxy', false], ['claude', 'kimi-cliproxy', true], ['codex', 'kimi-cliproxy', false], ['codex', 'kimi-cliproxy', true],
+  ] as const)('%s %s interruption restores exact bytes or forbids publication (restore failure=%s)', async (harness, feature, failRestore) => {
     const root = await fixture(), home = join(root, 'state', harness), workspace = join(home, 'workspace');
     process.env.HOME = root;
     const config = join(root, harness === 'claude' ? 'daily-claude' : '.codex'); process.env.CLAUDE_CONFIG_DIR = join(root, 'daily-claude');
@@ -258,7 +261,7 @@ describe('isolated harness boundaries', () => {
     await writeFile(join(config, instructions), original);
     if (harness === 'codex') await writeFile(join(config, 'pstack-models.md'), original);
     const receipt = newReceipt(REPO, 111, 'a'.repeat(40), 'b'.repeat(40), false, root);
-    receipt.runFeatures = [`${harness}:setup`];
+    receipt.runFeatures = [`${harness}:${feature}`];
     receipt.installations = [{ harness, home, location: join(workspace, 'plugins/pstack'), sha: receipt.sha, cliVersion: 'test', pluginVersion: 'test', treeHash: await treeHash(join(workspace, 'plugins/pstack')), sourceHash: await sourceDigest(workspace) }];
     const interrupt = async (): Promise<never> => {
       await writeFile(join(config, instructions), 'changed by setup');
@@ -267,7 +270,8 @@ describe('isolated harness boundaries', () => {
       if (failRestore) { await rm(join(config, instructions)); await mkdir(join(config, instructions)); }
       throw new Error('interrupted setup');
     };
-    const driver = new MacDriver(command, async args => { expect(args[0]).toBe('codex'); return interrupt(); }, [], appStub('', undefined, interrupt).app);
+    const app = { ...appStub('', undefined, interrupt).app, kimiRunner: { providerInstanceId: 'proxy', model: 'kimi-k3.1-pro', effort: 'high' } };
+    const driver = new MacDriver(command, async args => { expect(args[0]).toBe('codex'); return interrupt(); }, [], app);
     await expect(driver.exercise(receipt)).rejects.toThrow(failRestore ? 'Setup restoration requires a regular file' : 'interrupted setup');
     if (failRestore) {
       await expect(driver.cleanup()).rejects.toThrow('Setup restoration requires a regular file');

@@ -5,14 +5,15 @@ import { isAbsolute, join, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { interruption, save } from './io.ts';
 import { parseClaudeEvidence, type ClaudeEvidenceOptions } from './claude-evidence.ts';
-import { parseCodexAppEvidence } from './codex-app-evidence.ts';
+import { isCodexT3McpServer, parseCodexAppEvidence } from './codex-app-evidence.ts';
 import { parseSession } from './harness.ts';
 import { removeCodexHome } from './isolation.ts';
 import { matchesT3Prompt } from './t3-prompt.ts';
 import { evidenceObject, validateDelegatedCompletion, type T3Completion, type T3CompletionTarget, type T3NativeCall } from './t3-completion.ts';
 import { t3Model } from '../features/recipes.ts';
 import type { NativeWritePolicy } from './command-policy.ts';
-import type { SessionRecord } from './types.ts';
+import type { AppRouteEvidence, SessionRecord } from './types.ts';
+import type { AppRoute, KimiRunner } from '../features/recipes.ts';
 
 export interface T3Config {
   parentThreadId: string;
@@ -21,6 +22,7 @@ export interface T3Config {
   codexProviderId: string;
   codexModel: string;
   runnerClaudeModel: string;
+  kimiRunner?: KimiRunner;
   verifyClaudeProviderId: string;
   verifyCodexProviderId: string;
   launcherDirectory: string;
@@ -30,6 +32,7 @@ export interface T3Config {
 export interface AppCase {
   harness: 'claude' | 'codex';
   projectSkill?: boolean;
+  kimiTarget?: AppRoute;
   completionTarget?: T3CompletionTarget;
   pluginRoot: string;
   workspace: string;
@@ -42,12 +45,13 @@ export interface AppCase {
   cliVersion: string;
   writePolicy: NativeWritePolicy;
 }
-export interface AppRecord { evidence: string[]; record: SessionRecord; rolloutPath?: string }
+export interface AppRecord { evidence: string[]; record: SessionRecord; rolloutPath?: string; rollout?: string }
 interface AppRequest {
   id: string;
   parentThreadId: string;
   target: { providerInstanceId: string; model: string };
-  runnerTarget?: { providerInstanceId: string; model: string };
+  runnerTarget?: AppRoute;
+  kimiTarget?: AppRoute;
   completionTarget?: T3CompletionTarget;
   task: string;
   responsePath: string;
@@ -55,7 +59,6 @@ interface AppRequest {
 type JsonObject = Record<string, any>;
 type AppIdentity = { threadId: string; providerId: string; runId: string; completion?: T3Completion<T3CompletionTarget> };
 type Driver = 'claude' | 'codex';
-export interface AppRouteEvidence { providerInstanceId: string; model: string; efforts: string[] }
 export function t3Config(value: unknown): T3Config {
   if (!value || typeof value !== 'object') throw new Error('T3 configuration must be an object');
   const config = value as Record<string, unknown>;
@@ -65,6 +68,16 @@ export function t3Config(value: unknown): T3Config {
   for (const key of ['launcherDirectory', 'settingsPath', 'logsDirectory']) if (!isAbsolute(config[key] as string)) throw new Error(`T3 ${key} must be absolute`);
   const ids = [config.baseProviderId, config.codexProviderId, config.verifyClaudeProviderId, config.verifyCodexProviderId];
   if (new Set(ids).size !== ids.length) throw new Error('T3 verification instances must differ from the daily providers and from each other');
+  if (config.kimiRunner !== undefined) {
+    const kimi = config.kimiRunner;
+    if (!kimi || typeof kimi !== 'object' || !('providerInstanceId' in kimi) || typeof kimi.providerInstanceId !== 'string'
+      || !/^[a-zA-Z0-9_-]+$/.test(kimi.providerInstanceId) || ids.includes(kimi.providerInstanceId)
+      || !('model' in kimi) || typeof kimi.model !== 'string' || !/^kimi-[A-Za-z0-9._-]+$/.test(kimi.model)
+      || !('effort' in kimi) || typeof kimi.effort !== 'string' || !['default', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(kimi.effort)
+      || 'serviceTier' in kimi && (typeof kimi.serviceTier !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(kimi.serviceTier))) {
+      throw new Error('kimiRunner must select a separate existing proxy instance, exact Kimi model, requested effort and optional serviceTier');
+    }
+  }
   return config as unknown as T3Config;
 }
 
@@ -118,7 +131,7 @@ export function validateAppTerminalReply(request: AppRequest, reply: JsonObject,
   const identity = { threadId: status.childThreadId, providerId: status.providerInstanceId, runId: status.childRunId };
   if (status.latestTerminalRunId === status.childRunId && thread.runCount === 1) return identity;
 
-  const target = request.completionTarget;
+  const target = request.kimiTarget ?? request.completionTarget;
   if (!target) throw new Error('T3 completion delivery case did not designate a delegated child');
   if (status.status !== 'completed') throw new Error('T3 completion delivery task status must be completed');
   if (thread.runCount !== 2) throw new Error('T3 completion delivery thread run count must be two');
@@ -177,7 +190,9 @@ export function capabilityRoutes(request: AppRequest, reply: JsonObject, started
   const receipt = reply.capabilities, catalog = receipt?.result;
   const run = reply.activity?.recentRuns?.find((r: JsonObject) => r.runId === reply.status?.childRunId);
   const at = Date.parse(receipt?.capturedAt);
-  if (!(at >= started && at <= Date.parse(run?.requestedAt)) || catalog?.parentThreadId !== request.parentThreadId) throw new Error('Missing fresh coordinating-parent capability receipt');
+  if (!(at >= started && at <= Date.parse(run?.requestedAt)) || catalog?.parentThreadId !== request.parentThreadId) {
+    throw new Error('Missing fresh coordinating-parent capability receipt');
+  }
   const routes: AppRouteEvidence[] = [];
   const completion = request.completionTarget;
   for (const target of [request.target, ...request.runnerTarget ? [request.runnerTarget] : [], ...completion && 'model' in completion ? [completion] : []]) {
@@ -190,7 +205,26 @@ export function capabilityRoutes(request: AppRequest, reply: JsonObject, started
       routes.push({ providerInstanceId: target.providerInstanceId, model: selected.id, efforts: Array.isArray(effort?.values) ? effort.values.filter((v: unknown): v is string => typeof v === 'string') : [] });
     }
   }
+  if (request.kimiTarget) {
+    const { providerInstanceId, model } = request.kimiTarget;
+    const provider = catalog.providers?.find((p: JsonObject) => p.providerInstanceId === providerInstanceId);
+    const selected = provider?.models?.find((m: JsonObject) => m.id === model);
+    if (provider?.driverKind !== 'codex' || provider.canRunChildTask !== true || provider.canRunCrossProviderChildTask !== true
+      || !Array.isArray(provider.constraints) || provider.constraints.length || !Array.isArray(selected?.options)) {
+      throw new Error('Selected Kimi route is absent from the live coordinating-parent capability catalog');
+    }
+    routes.push({ providerInstanceId, model, efforts: [], options: selected.options });
+  }
   return routes;
+}
+
+function t3DirectMcpRegistration(config: unknown): boolean {
+  const entries = evidenceObject(config);
+  const base = evidenceObject(entries?.['mcp_servers.t3-code']), direct = evidenceObject(entries?.['mcp_servers.t3-code-direct']);
+  const directTools = ['t3_thread_wait', 'delegate_task'];
+  return typeof base?.url === 'string' && /^http:\/\/[^/?#@]+\/mcp$/.test(base.url) && base.url === direct?.url
+    && Bun.deepEquals(base.disabled_tools, directTools) && Bun.deepEquals(direct.enabled_tools, directTools)
+    && Bun.deepEquals(direct.omit_tools_from, ['code_mode', 'deferred']);
 }
 
 /** Read app-written records by full provider session identity; log filenames can collide after truncation. */
@@ -226,15 +260,25 @@ export async function nativeMessages(logs: string, identity: { threadId: string;
         ? incoming ? payload?.type === 'system' && payload?.subtype === 'init' : ['query.open', 'prompt.offer'].includes(payload?.type)
         : incoming ? ['thread/started', 'turn/started'].includes(payload?.method) : ['thread/start', 'thread/resume', 'turn/start'].includes(payload?.method);
       if (thread && opens) threads.add(thread);
-      if (!incoming && !(harness === 'claude' && ['query.open', 'prompt.offer'].includes(payload?.type))) continue;
+      const codexStart = !incoming && harness === 'codex' && payload?.method === 'thread/start';
+      const codexArchive = harness === 'codex' && record.event.direction === 'outgoing' && payload?.method === 'thread/archive';
+      const archiveConfirmation = harness === 'codex' && incoming && payload?.method === 'thread/archived';
+      if ((codexArchive || archiveConfirmation) && (record.truncated === true || typeof payload.params?.threadId !== 'string')) continue;
+      if (!incoming && !codexStart && !codexArchive && !(harness === 'claude' && ['query.open', 'prompt.offer'].includes(payload?.type))) continue;
       const selected = harness === 'claude' ? record.providerSessionId.startsWith(prefix) : record.providerSessionId === prefix;
-      records.push({ at: match[1]!, raw: line, message: payload, incoming, selected, thread });
+      if (codexStart) {
+        const message = { id: payload.id, method: 'thread/start',
+          params: { t3DirectMcp: record.truncated !== true && t3DirectMcpRegistration(payload.params?.config) } };
+        const raw = `[${match[1]!}] NTIVE: ${JSON.stringify({ provider: record.provider, protocol: record.protocol,
+          providerSessionId: record.providerSessionId, event: { direction: 'outgoing', stage: 'decoded', payload: message } })}`;
+        records.push({ at: match[1]!, raw, message, incoming, selected, thread });
+      } else records.push({ at: match[1]!, raw: line, message: payload, incoming, selected, thread });
     }
   }
   records.sort((a, b) => a.at.localeCompare(b.at));
   const caseThread = harness === 'codex' && threads.size === 1 ? [...threads][0] : undefined;
   const selected = records.filter(r => r.selected && !(caseThread && r.thread && r.thread !== caseThread));
-  const native = selected.filter(r => r.incoming).map(r => JSON.stringify(r.message)).join('\n') + '\n';
+  const native = selected.filter(r => r.incoming || r.message.method === 'thread/start' || r.message.method === 'thread/archive').map(r => JSON.stringify(r.message)).join('\n') + '\n';
   const raw = [...records.map(r => r.raw), ...malformed, ...truncated].join('\n') + '\n';
   if (retain) {
     await writeFile(retain.raw, raw, { flag: 'wx', mode: 0o600 });
@@ -242,7 +286,7 @@ export async function nativeMessages(logs: string, identity: { threadId: string;
   }
   if (malformed.length) throw new Error('T3 native evidence contains malformed matching records');
   if (truncated.length) throw new Error(`T3 truncated ${truncated.length} native Claude record(s) for this verification instance during the case; required evidence is incomplete`);
-  if (!selected.length) throw new Error('T3 native evidence unavailable for this child; summaries cannot replace it');
+  if (!selected.some(r => r.incoming)) throw new Error('T3 native evidence unavailable for this child; summaries cannot replace it');
   if (records.some(r => !Number.isFinite(Date.parse(r.at)))) throw new Error('Native T3 evidence timestamp is invalid');
   if (threads.size > 1) throw new Error('T3 verification provider has native evidence from extra thread identities during this case');
   return { native, raw, launches: selected.filter(r => !r.incoming && r.message.type === 'query.open').map(r => r.message),
@@ -314,6 +358,8 @@ export class T3App {
   get runnerRoute(): { providerInstanceId: string; model: string } {
     return { providerInstanceId: this.config.verifyClaudeProviderId, model: this.config.runnerClaudeModel };
   }
+
+  get kimiRunner(): KimiRunner | undefined { return this.config.kimiRunner; }
 
   get settingsPath(): string { return this.config.settingsPath; }
 
@@ -473,7 +519,7 @@ export class T3App {
 
   private async claudeChild(native: string, routes: AppRouteEvidence[], c: AppCase, parentThreadId: string): Promise<string[]> {
     const calls = native.trim().split('\n').map(line => JSON.parse(line))
-      .filter(e => e.method === 'item/completed' && e.params?.item?.type === 'mcpToolCall' && e.params.item.server === 't3-code' && e.params.item.tool === 'delegate_task')
+      .filter(e => e.method === 'item/completed' && e.params?.item?.type === 'mcpToolCall' && isCodexT3McpServer(e.params.item.server) && e.params.item.tool === 'delegate_task')
       .map(e => e.params.item);
     const call = calls[0], child = call?.result?.structuredContent;
     if (calls.length !== 1 || !child?.childThreadId || child.providerInstanceId !== this.config.verifyClaudeProviderId || child.model !== call.arguments?.target?.model) throw new Error('Codex native evidence lacks one matching Claude child');
@@ -510,7 +556,7 @@ export class T3App {
     const responsePath = join(directory, `${id}.response.json`);
     const request: AppRequest = { id, parentThreadId: this.config.parentThreadId,
       target: { providerInstanceId: providerId, model: c.harness === 'claude' ? this.config.model : this.config.codexModel }, responsePath,
-      ...(c.harness === 'codex' ? { runnerTarget: this.runnerRoute } : {}),
+      ...(c.kimiTarget ? { kimiTarget: c.kimiTarget } : c.harness === 'codex' ? { runnerTarget: this.runnerRoute } : {}),
       ...(c.completionTarget ? { completionTarget: c.completionTarget } : {}),
       task: `${c.prompt}\n\nThis is a live verification case. ${c.harness === 'claude' ? 'Invoke named skills with the native Skill tool, never substitute a filesystem read.' : 'Use the natively discovered candidate skill.'} T3's starting directory is inherited; use the absolute fixture paths in this request. Do not publish or change remote state. Case identity: ${id}.` };
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -520,7 +566,7 @@ export class T3App {
     this.armed = true;
     await this.retainState();
     try {
-      await this.writeLauncher('claude', { real: this.passThrough.claude, env, args: claudeArgs, receipt: { path: receipts, label: `${id} claude` } });
+      if (c.harness === 'claude' || !c.kimiTarget) await this.writeLauncher('claude', { real: this.passThrough.claude, env, args: claudeArgs, receipt: { path: receipts, label: `${id} claude` } });
       if (c.harness === 'codex') await this.writeLauncher('codex', { real: this.passThrough.codex, env, receipt: { path: receipts, label: `${id} codex` } });
       this.pending = id;
       await this.retainState();
@@ -542,7 +588,7 @@ export class T3App {
     const launches = (await readFile(receipts, 'utf8')).split('\n').filter(line => line.startsWith(`${id} `) || (c.harness === 'codex' && / codex \d+$/.test(line)));
     await writeFile(caseLaunches, launches.map(line => line + '\n').join(''), { flag: 'wx', mode: 0o600 });
     if (reply.status.status !== 'completed') throw new Error(`T3 task ended ${reply.status.status}; terminal receipt retained`);
-    if (!launches.some(line => line.startsWith(`${id} claude `))) throw new Error("No Claude CLI started through this case's launcher");
+    if ((c.harness === 'claude' || !c.kimiTarget) && !launches.some(line => line.startsWith(`${id} claude `))) throw new Error("No Claude CLI started through this case's launcher");
     if (c.harness === 'codex' && !launches.some(line => / codex \d+$/.test(line))) throw new Error("No Codex app-server started through this run's launcher; an app-server from before this run may still serve the verification instance");
     const routes = capabilityRoutes(request, reply, c.started);
     const evidence = [raw, binding, caseLaunches];
@@ -555,18 +601,18 @@ export class T3App {
       validateClaudeLaunch(collected.native, collected.launches, request.target.model, this.launcher('claude'), undefined, completion ? 2 : 1);
       const completionCalls = completion ? validateClaudeCompletion(collected.native, collected.prompts, request, completion) : undefined;
       if (!completion) validateClaudePrompt(collected.prompts, request.task, request.parentThreadId);
-      const native = await parseClaudeEvidence(collected.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, started: c.started, model: request.target.model, writePolicy: c.writePolicy, completionCalls });
+      const native = await parseClaudeEvidence(collected.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, started: c.started, model: request.target.model, writePolicy: c.writePolicy, allowT3Proxy: c.kimiTarget !== undefined, completionCalls });
       if (native.cliVersion !== c.cliVersion.split(/\s/)[0]) throw new Error('Claude native CLI version changed since candidate preparation');
-      return { evidence, record: { ...parseSession('claude', collected.native, 0, c.started), skills: native.session.skills, commands: native.session.commands } };
+      return { evidence, record: { ...parseSession('claude', collected.native, 0, c.started), skills: native.session.skills, commands: native.session.commands, appTools: native.session.appTools, appRoutes: routes } };
     }
-    evidence.push(...await this.claudeChild(collected.native, routes, c, identity.threadId));
+    if (!c.kimiTarget) evidence.push(...await this.claudeChild(collected.native, routes, c, identity.threadId));
     const native = await parseCodexAppEvidence(collected.native, { pluginRoot: c.pluginRoot, workspace: c.workspace, codexHome: c.env.CODEX_HOME!, started: c.started,
       prompt: request.task, parentThreadId: request.parentThreadId, model: request.target.model, writePolicy: c.writePolicy, completion }).catch((error: Error) => {
       if (!error.message.includes('escaped isolated candidate')) throw error;
       throw new Error(`${error.message}; T3 may still be serving the Codex verification instance from an app-server started outside this run, so wait for its idle release or restart T3`);
     });
-    return { evidence, rolloutPath: native.rolloutPath, record: { ...native.session, appTools: native.toolCalls, appRoutes: routes } };
+    return { evidence, rolloutPath: native.rolloutPath, rollout: native.rollout, record: { ...native.session, appTools: native.toolCalls, appRoutes: routes } };
   }
 }
 
-export type AppTransport = Pick<T3App, 'prepare' | 'record' | 'cleanup' | 'runnerRoute' | 'settingsPath' | 'claudeBinaryPath' | 'liveCodexServers' | 'keepCodexHomes'>;
+export type AppTransport = Pick<T3App, 'prepare' | 'record' | 'cleanup' | 'runnerRoute' | 'settingsPath' | 'claudeBinaryPath' | 'liveCodexServers' | 'keepCodexHomes'> & { readonly kimiRunner?: KimiRunner };

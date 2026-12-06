@@ -57,6 +57,11 @@ test('binds full newest-first T3 activity to the original child of an opted-in c
     threadId: 'child', providerId: codexTarget.providerInstanceId, runId: 'run', completion: delivery,
   });
 });
+test('binds selected Kimi delivery ahead of the ordinary runner completion lane', () => {
+  const ordinaryCompletion = { providerInstanceId: runnerTarget.providerInstanceId, modelSelector: 'opus' };
+  const probe = { ...request, target: codexTarget, runnerTarget, completionTarget: ordinaryCompletion, kimiTarget: nestedLane };
+  expect(validateAppReply(probe, deliveryReply(codexTarget), started).completion).toEqual(delivery);
+});
 test.each([['Claude', request], ['Codex with a runner baseline', { ...request, target: codexTarget, runnerTarget }]] as const)
   ('rejects a delivery for %s when the case does not designate a child', (_, probe) => {
     expect(() => validateAppReply(probe, deliveryReply(probe.target), started)).toThrow('did not designate a delegated child');
@@ -153,6 +158,39 @@ test('Codex shared servers must match the complete unique provider identity', as
   const found = await nativeMessages(root, { providerId: 'candidate', threadId: 'child' }, started, 'codex');
   expect(found.native.trim()).toBe('{"id":1}');
 });
+test('retains the matching Codex archive request and confirmation from native logs', async () => {
+  const root = await mkdtemp(join(tmpdir(), 't3-codex-archive-')); roots.push(root);
+  const start = { method: 'thread/started', params: { thread: { id: 'session' } } };
+  const request = { id: 15, method: 'thread/archive', params: { threadId: 'session' } };
+  const confirmation = { method: 'thread/archived', params: { threadId: 'session' } };
+  await writeFile(join(root, 'events.codex.log'), native('candidate', '', '2026-10-14T00:00:02Z', start, 'codex')
+    + native('candidate', '', '2026-10-14T00:00:03Z', request, 'codex', 'outgoing')
+    + native('candidate', '', '2026-10-14T00:00:04Z', confirmation, 'codex')
+    + native('candidate', '', '2026-10-14T00:00:05Z', { ...request, params: { threadId: 'earlier-session' } }, 'codex', 'outgoing')
+    + native('candidate', '', '2026-10-14T00:00:06Z', { ...confirmation, params: { threadId: 'earlier-session' } }, 'codex'));
+  const found = await nativeMessages(root, { providerId: 'candidate', threadId: 'child' }, started, 'codex');
+  expect(found.native.trim().split('\n').map(line => JSON.parse(line))).toEqual([start, request, confirmation]);
+});
+test.each(['valid', 'different endpoint', 'different tool split', 'exposed to Code Mode'])('records only the T3 Codex MCP registration proof (%s)', async shape => {
+  const root = await mkdtemp(join(tmpdir(), 't3-codex-start-')); roots.push(root);
+  const url = 'http://127.0.0.1:43123/mcp', directTools = ['t3_thread_wait', 'delegate_task'];
+  const config = {
+    'mcp_servers.t3-code': { url, disabled_tools: directTools, http_headers: { Authorization: 'synthetic-authorization' } },
+    'mcp_servers.t3-code-direct': { url: shape === 'different endpoint' ? 'http://127.0.0.1:43124/mcp' : url,
+      enabled_tools: shape === 'different tool split' ? ['delegate_task'] : directTools,
+      omit_tools_from: shape === 'exposed to Code Mode' ? ['deferred'] : ['code_mode', 'deferred'] },
+  };
+  await writeFile(join(root, 'events.codex.log'), native('candidate', '', '2026-10-14T00:00:02Z', { id: 2, method: 'thread/start', params: { config } }, 'codex', 'outgoing')
+    + native('candidate', '', '2026-10-14T00:00:03Z', { id: 2, result: { thread: { id: 'session' } } }, 'codex'));
+  const found = await nativeMessages(root, { providerId: 'candidate', threadId: 'child' }, started, 'codex');
+  expect(found.native.trim().split('\n').map(line => JSON.parse(line))).toEqual([
+    { id: 2, method: 'thread/start', params: { t3DirectMcp: shape === 'valid' } },
+    { id: 2, result: { thread: { id: 'session' } } },
+  ]);
+  expect(found.raw).toContain('thread/start');
+  expect(found.raw).not.toContain('Authorization');
+  expect(found.raw).not.toContain(url);
+});
 test('rejects a case prompt that T3 truncated in the thread read', () => {
   const r: any = reply(); r.activity.items[0].textTruncated = true;
   expect(() => validateAppReply(request, r, started)).toThrow('maxCharsPerItem');
@@ -228,7 +266,8 @@ test('binds live route selection to the coordinator before the delegated run', (
   expect(capabilityRoutes(request, capabilities(), started)).toEqual([{ ...request.target, efforts: ['max'] }]);
 });
 for (const [name, mutate] of [
-  ['stale catalog', (r: any) => { r.capabilities.capturedAt = '2026-10-13T00:00:00Z'; }],
+  ['invalid capture time', (r: any) => { r.capabilities.capturedAt = 'invalid'; }],
+  ['pre-case catalog', (r: any) => { r.capabilities.capturedAt = '2026-10-13T23:59:59.999Z'; }],
   ['post-run catalog', (r: any) => { r.capabilities.capturedAt = '2026-10-14T00:00:02Z'; }],
   ['different coordinator', (r: any) => { r.capabilities.result.parentThreadId = 'other'; }],
   ['disabled provider', (r: any) => { r.capabilities.result.providers[0].canRunChildTask = false; }],
@@ -712,7 +751,7 @@ test.each([
 test('a Codex parent arms both launchers, delegates to the verification Claude instance and needs a Codex launch in this run', async () => {
   const a = await preparedApp(); a.c.harness = 'codex';
   expect(a.app.runnerRoute).toEqual({ providerInstanceId: 'verify_claude', model: 'opus' });
-  const delegated = (providerInstanceId: string) => ({ method: 'item/completed', params: { threadId: 'codex-thread', item: { type: 'mcpToolCall', server: 't3-code', tool: 'delegate_task',
+  const delegated = (providerInstanceId: string) => ({ method: 'item/completed', params: { threadId: 'codex-thread', item: { type: 'mcpToolCall', server: 't3-code-direct', tool: 'delegate_task',
     arguments: { target: { model: 'opus', options: { effort: 'max' } }, task: 'Reply PONG.' }, result: { structuredContent: { childThreadId: 'claude-child', providerInstanceId, model: 'opus' } } } } });
   let previousId: string | undefined;
   for (const [launched, child, error] of [[['claude'], 'verify_claude', 'No Codex app-server started'], [['claude', 'codex'], 'claude', 'lacks one matching Claude child'],

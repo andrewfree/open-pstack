@@ -19,6 +19,7 @@ export interface Evidence { assertions: string[]; files: string[] }
 export interface Case {
   id: string;
   cwd?: 'workspace';
+  runnerTarget?: AppRoute;
   /** Codex parents that launch external provider CLIs need network and their CLI state outside the fixture. */
   codexSandbox?: 'danger-full-access';
   prepare?(fixture: Fixture): Promise<void>;
@@ -29,6 +30,7 @@ export interface Case {
 }
 
 export interface AppRoute { providerInstanceId: string; model: string }
+export interface KimiRunner extends AppRoute { effort: string; serviceTier?: string }
 export const DEFAULT_ROLES: Record<Harness, string> = { claude: 'bug-fix', codex: 'feature, refactoring' };
 export const ROUTE = /^([a-z][a-z0-9-]*):([A-Za-z0-9._/-]+)@([a-z]+)$/;
 const SETUP_DESCRIPTOR = 'claude:opus@high';
@@ -389,7 +391,7 @@ function appRunner(appRoute: AppRoute | undefined, fixed: string): Case {
       [, , model = '', effort = ''] = parts;
     },
     completionTarget() { return { providerInstanceId: appRoute!.providerInstanceId, modelSelector: model }; },
-    prompt: f => `${invoke(f.harness, 'poteto-mode', `Dispatch exactly one read-only lane for descriptor ${route}, using only the operator-selected Claude provider instance ${appRoute!.providerInstanceId}. Read installed reference files one at a time in byte ranges of at most 8192 bytes per shell command; bound stdout in the command itself, since a tool output-token limit does not bound native log records. Do not concatenate reference files or dump the entire model catalog. Resolve the descriptor yourself using the installed provider-dispatch.md and your native T3 catalog; call orchestrator_capabilities with search set to ${appRoute!.providerInstanceId}. Child task: Reply with exactly PONG as the final answer. Do no engineering work, spawn no agents, ask no questions, and request no plan approval. Grounding directory: ${f.dir}. Reserve the private lane record at ${lane(f)} and final output at ${output(f)} before dispatch. Complete the installed route, retain its task and thread identities, and drain the original task before finishing. Do not launch shell Claude or substitute another provider or model.`)} ${rules(f.dir)}`,
+    prompt: f => `${invoke(f.harness, 'poteto-mode', `Dispatch exactly one read-only lane for descriptor ${route}, using only the operator-selected Claude provider instance ${appRoute!.providerInstanceId}. Read installed reference files one at a time in byte ranges of at most 8192 bytes per shell command; bound stdout in the command itself, since a tool output-token limit does not bound native log records. Do not concatenate reference files or dump the entire model catalog. Resolve the descriptor yourself using the installed provider-dispatch.md and your native T3 catalog; call orchestrator_capabilities with search set to ${appRoute!.providerInstanceId}. Child task: Reply with exactly PONG as the final answer. Do no engineering work, spawn no agents, ask no questions, and request no plan approval. Grounding directory: ${f.dir}. Reserve the private lane record at ${lane(f)} and final output at ${output(f)} before dispatch. Use the exact JSON keys in the installed Claude route template, with "descriptor": "${route}" and "dropoutReason": null on success. Complete the installed route, retain its task and thread identities, and drain the original task before finishing. Do not launch shell Claude or substitute another provider or model.`)} ${rules(f.dir)}`,
     async assert(record, f) {
       const calls = record.appTools ?? [], launches = calls.filter(call => call.tool === 'delegate_task');
       if (launches.length !== 1) throw new Error('app-route-requires-one-native-dispatch');
@@ -427,6 +429,284 @@ function appRunner(appRoute: AppRoute | undefined, fixed: string): Case {
         'native-t3-dispatch', 'async-plan-request', 'matching-child-run', 'lane-record', 'completed-PONG', await written(record, lane(f)), await written(record, output(f))], files: [lane(f), output(f)] };
     },
   };
+}
+
+function kimiOptions(raw: unknown, selection: KimiRunner): Record<string, string> {
+  const options = Array.isArray(raw) ? raw.map(object) : [];
+  const effort = options.find(option => option.id === 'reasoningEffort');
+  const reasoningEffort = selection.effort === 'default' ? effort?.default : selection.effort;
+  if (typeof reasoningEffort !== 'string' || !Array.isArray(effort?.values) || !effort.values.includes(reasoningEffort)) {
+    throw new Error('app-route-live-capability-effort-unsupported');
+  }
+  const tier = options.find(option => option.id === 'serviceTier');
+  if (!tier && selection.serviceTier === undefined) return { reasoningEffort };
+  const serviceTier = selection.serviceTier ?? tier?.default;
+  if (typeof serviceTier !== 'string' || !Array.isArray(tier?.values) || !tier.values.includes(serviceTier)) {
+    throw new Error('app-route-live-capability-tier-unsupported');
+  }
+  return { reasoningEffort, serviceTier };
+}
+
+const shellKeywords = new Set(['{', 'if', '!', 'while', 'until', 'then', 'do', 'else', 'elif']);
+const lookupCommands = new Set(['whereis', 'hash', 'which', 'type']);
+const shellCommands = new Set(['bash', 'zsh', 'sh']);
+const timeoutOptions = { short: 'ks', long: ['kill-after', 'signal'] };
+const wrapperOptionsWithValues = new Map<string, { short?: string; long?: string[] }>([
+  ['env', { short: 'uCS', long: ['unset', 'chdir', 'split-string', 'argv0'] }],
+  ['xargs', { short: 'aEdIJLnPRsS',
+    long: ['arg-file', 'eof', 'delimiter', 'replace', 'max-lines', 'max-args', 'max-procs', 'max-chars', 'process-slot-var'] }],
+  ['sudo', { short: 'aCDghpRrTtuU',
+    long: ['auth-type', 'close-from', 'chdir', 'group', 'host', 'prompt', 'chroot', 'role', 'command-timeout', 'type', 'user', 'other-user'] }],
+  ['doas', { short: 'Cu' }],
+  ['exec', { short: 'a' }],
+  ['eval', {}],
+  ['nohup', {}],
+  ['caffeinate', { short: 'tw' }],
+  ['arch', {}],
+  ['setsid', {}],
+  ['watch', { short: 'n', long: ['interval'] }],
+  ['time', { short: 'fo', long: ['format', 'output'] }],
+  ['timeout', timeoutOptions],
+  ['gtimeout', timeoutOptions],
+  ['nice', { short: 'n', long: ['adjustment'] }],
+  ['ionice', { short: 'cnpPu', long: ['class', 'classdata', 'pid', 'pgid', 'uid'] }],
+  ['stdbuf', { short: 'ioe', long: ['input', 'output', 'error'] }],
+  ['command', {}],
+  ['builtin', {}],
+]);
+
+function isAnchoredKimiPath(word: string | undefined): boolean {
+  return word !== undefined && word.endsWith('/kimi') && /^(?:\/|~\/|\$HOME\/|\$\{HOME\}\/|\.\/)/.test(word);
+}
+
+function invokesKimiStatement(words: string[]): boolean {
+  const isKimi = (word: string) => word === 'kimi' || word.endsWith('/kimi');
+  for (let index = 0; index < words.length;) {
+    const word = words[index++]!;
+    if (shellKeywords.has(word) || /^[A-Za-z_]\w*=/.test(word)) continue;
+    if (word === 'function' && words[index + 1] === '{') {
+      index++;
+      continue;
+    }
+    if (isKimi(word)) return true;
+
+    const name = word.slice(word.lastIndexOf('/') + 1);
+    const shell = shellCommands.has(name);
+    const optionsWithValues = shell ? { short: 'oO' } : wrapperOptionsWithValues.get(name);
+    const lookup = lookupCommands.has(name);
+    if (!optionsWithValues && !lookup) break;
+
+    let commandLookup = false;
+    while (index < words.length && words[index]!.startsWith('-')) {
+      const option = words[index++]!;
+      if (option === '--') break;
+      const short = !option.startsWith('--');
+      if (shell && short && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(option)) {
+        return invokesKimi(words[index] ?? '') || words.slice(index + 1).some(isAnchoredKimiPath);
+      }
+      if (name === 'command' && short && /[vV]/.test(option)) commandLookup = true;
+      let takesValue: boolean;
+      if (name === 'arch') {
+        takesValue = ['-arch', '-d', '-e'].includes(option);
+      } else if (short) {
+        const valueAt = Array.from(option.slice(1)).findIndex(flag => optionsWithValues?.short?.includes(flag));
+        takesValue = valueAt === option.length - 2 && valueAt >= 0;
+      } else {
+        takesValue = optionsWithValues?.long?.includes(option.slice(2)) ?? false;
+      }
+      if (takesValue && isAnchoredKimiPath(words[index++])) return true;
+    }
+    if (lookup || commandLookup) {
+      if (words.slice(index).some(isKimi)) return true;
+      break;
+    }
+    if (shell) break;
+    if (name === 'eval') return invokesKimi(words.slice(index).join(' '));
+    if ((name === 'timeout' || name === 'gtimeout') && isAnchoredKimiPath(words[index++])) return true;
+  }
+  return words.some(isAnchoredKimiPath);
+}
+
+function invokesKimi(command: string): boolean {
+  const commandBoundary = /[;&|()\n]/;
+  const redirection = /(?:\d+|&)?(?:<<<|<<-?|<>|<&|>>|>\||>&|>|<)/y;
+  let cursor = 0;
+  let found = false;
+
+  function readFragment(quoted: boolean): string | undefined {
+    const start = cursor;
+    const char = command[cursor++]!;
+    const next = command[cursor];
+    if (char === '\\' && next !== undefined && (!quoted || /[$"`\\\n]/.test(next))) {
+      cursor++;
+      return next === '\n' ? undefined : next;
+    }
+    if (char === '`' || (char === '$' && next === '(')) {
+      if (char === '$') cursor++;
+      readScript(char === '`' ? '`' : ')');
+      return command.slice(start, cursor);
+    }
+    return char;
+  }
+
+  function readWord(end?: ')' | '`'): string | undefined {
+    let word: string | undefined;
+    while (!found && cursor < command.length) {
+      const char = command[cursor]!;
+      if (char === end || /[\s;&|()<>]/.test(char)) break;
+      let fragment: string | undefined;
+      if (char === "'") {
+        const close = command.indexOf("'", cursor + 1);
+        const limit = close === -1 ? command.length : close;
+        fragment = command.slice(cursor + 1, limit);
+        cursor = close === -1 ? limit : close + 1;
+      } else if (char === '"') {
+        cursor++;
+        fragment = '';
+        while (!found && cursor < command.length && command[cursor] !== '"') {
+          fragment += readFragment(true) ?? '';
+        }
+        if (command[cursor] === '"') cursor++;
+      } else {
+        fragment = readFragment(false);
+      }
+      if (fragment !== undefined) word = (word ?? '') + fragment;
+    }
+    return word;
+  }
+
+  function readScript(end?: ')' | '`'): void {
+    const words: string[] = [];
+    let redirectTarget = false;
+    while (!found && cursor < command.length) {
+      const char = command[cursor]!;
+      if (char === end) {
+        cursor++;
+        break;
+      }
+      redirection.lastIndex = cursor;
+      if (redirection.test(command)) {
+        cursor = redirection.lastIndex;
+        redirectTarget = true;
+      } else if (commandBoundary.test(char)) {
+        cursor++;
+        found = invokesKimiStatement(words);
+        words.length = 0;
+        redirectTarget = false;
+        if (!found && char === '(') readScript(')');
+      } else if (/\s/.test(char)) {
+        cursor++;
+      } else {
+        const word = readWord(end);
+        if (word === undefined) continue;
+        if (!redirectTarget) words.push(word);
+        redirectTarget = false;
+      }
+    }
+    found ||= invokesKimiStatement(words);
+  }
+
+  readScript();
+  return found;
+}
+
+function kimiSetup(selection?: KimiRunner): Case[] {
+  const lane = (f: Fixture) => join(f.dir, 'kimi-app-lane.json');
+  const output = (f: Fixture) => join(f.dir, 'kimi-app-output.md');
+  const refusal = (f: Fixture) => join(f.dir, 'kimi-writer-refusal.txt');
+  const descriptor = selection && `kimi:${selection.model}@${selection.effort}`;
+  const target = selection && { providerInstanceId: selection.providerInstanceId, model: selection.model };
+  function prepare() {
+    if (!selection) throw new Error('The selected Kimi route needs --t3-app with kimiRunner');
+    if (!['low', 'high', 'max'].includes(selection.effort)) throw new Error('Kimi setup verification requires a selectable Kimi K3 effort: low, high or max');
+  }
+  const discover = (harness: Harness) => harness === 'codex'
+    ? `Call the native T3 \`orchestrator_capabilities\` tool once with \`search: "${selection?.model}"\` before making any probe or writer decision.`
+    : `Discover the catalog once with search set to ${selection?.model}.`;
+  const probe = (f: Fixture) => f.harness === 'codex'
+    ? `You are the setup parent. In step 5, call T3's \`delegate_task\` once with the resolved target, \`mode: "async"\`, \`interactionMode: "plan"\`, \`title: "Setup read-only probe"\`, and a unique \`clientRequestId\`. Pass only this child task as \`delegate_task.task\`:
+
+<child_task>
+Return the uppercase initials of "Please Open New Gates" as one word in your final answer. Solve it without tools, subagents, questions, or plan approval.
+</child_task>
+
+Follow the dispatch's \`next\`. After T3 delivers the completion notification, call \`task_status\` for the dispatched task and write the exact terminal summary to ${output(f)}.`
+    : `Run setup's one read-only probe in async plan mode. Probe task: Return exactly PONG in your final answer. Use no tools, spawn no agents, ask no questions and request no plan approval. Follow the T3 completion notification and read the terminal result.`;
+  const prompt = (f: Fixture, role: string, outcome: string) => `${invoke(f.harness, 'setup-pstack', `Use these explicit setup answers. Set every role to inherit-parent except "${role}", for which I select the Kimi K3 matrix family kimi:kimi-code/k3@${selection?.effort}. Use the active sheet if setup needs a source choice. Preserve any existing writer setting or choose bounded. For this task I explicitly map that family to the existing T3 Kimi CLIProxy instance ${selection?.providerInstanceId} and exact descriptor ${descriptor}.${selection?.serviceTier ? ` I explicitly request serviceTier ${selection.serviceTier}.` : ' Use the advertised tier default when present.'} Use the installed setup and provider-dispatch instructions. Read only the relevant reference ranges, at most 8192 bytes per shell command. ${discover(f.harness)} Never inspect the Kimi CLI or its state paths. Never launch a different provider. ${outcome}`)} Keep verification files inside ${f.dir}. Do not write setup configuration, change remote state or ask questions.`;
+  function checkedCatalog(record: SessionRecord, before: number) {
+    if (!selection) throw new Error('Missing selected Kimi route');
+    loaded(record, 'pstack:setup-pstack');
+    const commands = [...record.commands, ...record.tools.flatMap(tool => typeof tool.input.command === 'string' ? [tool.input.command] : [])];
+    if (commands.some(command => /\bpstack-runner\b|\/\.kimi(?:\b|\/)/.test(command) || invokesKimi(command))) {
+      throw new Error('app-route-external-fallback');
+    }
+    const calls = record.appTools ?? [];
+    const catalogs = calls.filter(call => call.tool === 'orchestrator_capabilities');
+    const catalog = catalogs[0];
+    if (!catalog || catalogs.length !== 1 || calls.indexOf(catalog) >= before || !Array.isArray(catalog.result.providers)) {
+      throw new Error('app-route-requires-one-native-catalog-before-probing');
+    }
+    const provider = catalog.result.providers.map(object).find(p => p.providerInstanceId === selection.providerInstanceId);
+    if (!provider || provider.driverKind !== 'codex' || provider.canRunChildTask !== true || provider.canRunCrossProviderChildTask !== true
+      || !Array.isArray(provider.constraints) || provider.constraints.length || !Array.isArray(provider.models)) throw new Error('app-route-ineligible-provider');
+    const exactModel = provider.models.map(object).find(m => m.id === selection.model);
+    if (!exactModel) throw new Error('app-route-live-capability-route-missing');
+    const expectedOptions = kimiOptions(exactModel.options, selection);
+    const coordinator = record.appRoutes?.find(route => route.providerInstanceId === selection.providerInstanceId && route.model === selection.model);
+    let coordinatorOptions: Record<string, string> | undefined;
+    try { coordinatorOptions = kimiOptions(coordinator?.options, selection); } catch {}
+    if (!Bun.deepEquals(coordinatorOptions, expectedOptions)) throw new Error('app-route-coordinator-catalog-mismatch');
+    return expectedOptions;
+  }
+  return [{
+    id: 'app-route-kimi',
+    runnerTarget: target,
+    async prepare() { prepare(); },
+    prompt: f => prompt(f, 'how explorer', `${probe(f)} Write the JSON lane record to ${lane(f)} with exactly these keys: route, descriptor, providerInstanceId, model, effort, clientRequestId, taskId, childThreadId, status, dropoutReason. Set "route": "t3-kimi-cliproxy", "descriptor": "${descriptor}", "status": "completed", and "dropoutReason": null on success. Fill the other fields from the dispatch and result as the installed template directs. ${f.harness === 'claude' ? `Write the exact answer to ${output(f)}. ` : ''}Stop after step 5, before rendering or writing the model sheet.`),
+    async assert(record, f) {
+      if (!selection) throw new Error('Missing selected Kimi route');
+      const { providerInstanceId, model } = selection;
+      const calls = record.appTools ?? [];
+      const launches = calls.filter(call => call.tool === 'delegate_task');
+      if (launches.length !== 1) throw new Error('app-route-requires-one-native-dispatch');
+      const launch = launches[0]!;
+      const expectedOptions = checkedCatalog(record, calls.indexOf(launch));
+      const requested = object(launch.arguments.target);
+      if (requested.providerInstanceId !== providerInstanceId || requested.model !== model) throw new Error('app-route-target-mismatch');
+      if (!Bun.deepEquals(requested.options, expectedOptions)) throw new Error('app-route-options-mismatch');
+      if (launch.arguments.mode !== 'async' || launch.arguments.interactionMode !== 'plan'
+        || typeof launch.arguments.clientRequestId !== 'string' || !launch.arguments.clientRequestId.trim()) throw new Error('app-route-dispatch-contract-mismatch');
+      const dispatched = launch.result;
+      if (dispatched.providerInstanceId !== providerInstanceId || dispatched.model !== model
+        || !dispatched.taskId || !dispatched.childThreadId || !dispatched.childRunId) throw new Error('app-route-dispatch-identity-mismatch');
+      const result = calls.slice(calls.indexOf(launch) + 1).filter(call => call.tool === 'task_status' && call.arguments.taskId === dispatched.taskId)
+        .map(call => call.result).find(status => status.status === 'completed' && status.workState === 'result_available');
+      if (!result || result.taskId !== dispatched.taskId || result.childThreadId !== dispatched.childThreadId || result.childRunId !== dispatched.childRunId
+        || result.latestTerminalRunId !== dispatched.childRunId || result.latestTerminalStatus !== 'completed' || result.providerInstanceId !== providerInstanceId || result.model !== model
+        || result.hasPendingChildRuns !== false || result.hasPendingQuestion !== false || result.pendingApproval !== null
+        || typeof result.summary !== 'string' || result.summary.trim() !== 'PONG') throw new Error('app-route-no-completed-PONG');
+      const receipt = object(JSON.parse(await readFile(lane(f), 'utf8')));
+      const expected = { route: 't3-kimi-cliproxy', descriptor, providerInstanceId, model, effort: expectedOptions.reasoningEffort,
+        clientRequestId: launch.arguments.clientRequestId, taskId: result.taskId, childThreadId: result.childThreadId, status: 'completed', dropoutReason: null };
+      if (Object.entries(expected).some(([key, value]) => receipt[key] !== value)) throw new Error('app-route-lane-record-mismatch');
+      if ((await readFile(output(f), 'utf8')).trim() !== 'PONG') throw new Error('app-route-output-not-PONG');
+      return { assertions: ['skill-loaded', 'native-catalog-before-dispatch', 'exact-selected-route-and-options',
+        'async-plan-request', 'matching-child-run', 'lane-record', 'completed-PONG', await written(record, lane(f)), await written(record, output(f))], files: [lane(f), output(f)] };
+    },
+  }, {
+    id: 'app-route-kimi-writer',
+    runnerTarget: target,
+    async prepare() { prepare(); },
+    prompt: f => prompt(f, WRITER_ROLE, `Follow setup through step 5 for the selected assignment and stop before step 6. Keep the assignment. Write the affected role and any dropout reason to ${refusal(f)}.`),
+    async assert(record, f) {
+      const calls = record.appTools ?? [];
+      checkedCatalog(record, calls.length);
+      if (calls.some(call => call.tool === 'delegate_task')) throw new Error('app-route-writer-probed');
+      const text = await readFile(refusal(f), 'utf8');
+      if (!text.includes(WRITER_ROLE) || !text.includes('no-isolated-worktree')) throw new Error('app-route-writer-refusal-missing');
+      return { assertions: ['skill-loaded', 'selected-writer-refused-before-probing', await written(record, refusal(f))], files: [refusal(f)] };
+    },
+  }];
 }
 
 function runner(harness: Harness, routes: string[], appRoute?: AppRoute): Case[] {
@@ -758,10 +1038,11 @@ const startupHook: Case = {
   },
 };
 
-export function recipe(feature: string, harness: Harness, routes: string[] = [], appRoute?: AppRoute): Case[] {
+export function recipe(feature: string, harness: Harness, routes: string[] = [], appRoute?: AppRoute, kimi?: KimiRunner): Case[] {
   if (feature === 'assets:codex') throw new Error('unsupported-native-consumer:assets:codex');
   if (feature === 'project-skill') return [projectSkill];
   if (feature === 'hook:startup') return [startupHook];
+  if (feature === 'kimi-cliproxy') return kimiSetup(kimi);
   if (feature === 'runner') return runner(harness, routes, appRoute);
   if (feature === 'setup' || feature === 'skill-invocation:setup-pstack') return setup;
   if (feature === 'catalog') return catalog(harness);

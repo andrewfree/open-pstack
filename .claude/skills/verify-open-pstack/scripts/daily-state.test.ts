@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertDailyState, captureDailyState, type DailyStatePaths } from './daily-state.ts';
@@ -74,4 +74,61 @@ test('captures linked project memory while skipping links to files and absent ta
   await writeFile(join(target, 'memory/MEMORY.md'), 'changed linked memory');
   const after = await captureDailyState(paths);
   expect(() => assertDailyState(before, after)).toThrow('linked/memory/MEMORY.md');
+});
+
+const officialMarketplace = {
+  source: { source: 'github', repo: 'example/official' }, lastUpdated: '2026-12-05T00:00:00.000Z',
+};
+const otherMarketplace = {
+  source: { source: 'url', url: 'https://example.test/market' }, lastUpdated: '2026-12-05T00:00:00.000Z',
+};
+const marketplaceRegistry = { 'claude-plugins-official': officialMarketplace, other: otherMarketplace };
+const refreshedOfficial = { ...officialMarketplace, lastUpdated: '2026-12-06T00:00:00.000Z' };
+async function marketplaceFixture(original = JSON.stringify(marketplaceRegistry)) {
+  const defaults = await fixture(), directory = join(defaults.home, '.claude/plugins');
+  const path = join(directory, 'known_marketplaces.json');
+  await mkdir(directory, { recursive: true });
+  const paths = { ...defaults, files: [...defaults.files, path] };
+  await writeFile(path, original);
+  return { path, paths, before: await captureDailyState(paths) };
+}
+
+test('records a timestamp-only official refresh after the registry is atomically replaced', async () => {
+  const { path, paths, before } = await marketplaceFixture();
+  const replacement = JSON.stringify({ other: otherMarketplace, 'claude-plugins-official': refreshedOfficial }, null, 2);
+  await writeFile(path + '.new', replacement);
+  await rename(path + '.new', path);
+  expect(assertDailyState(before, await captureDailyState(paths))).toEqual([path]);
+  expect(await readFile(path, 'utf8')).toBe(replacement);
+  expect(JSON.stringify(before)).not.toContain('example');
+});
+
+test.each([
+  ['another timestamp', { ...marketplaceRegistry, other: { ...otherMarketplace, lastUpdated: refreshedOfficial.lastUpdated } }],
+  ['an official source', { ...marketplaceRegistry, 'claude-plugins-official': { ...refreshedOfficial, source: { source: 'git' } } }],
+  ['another URL', { ...marketplaceRegistry, 'claude-plugins-official': refreshedOfficial, other: { ...otherMarketplace, source: { source: 'url', url: 'https://example.test/changed' } } }],
+  ['a new marketplace', { ...marketplaceRegistry, 'claude-plugins-official': refreshedOfficial, added: otherMarketplace }],
+  ['a removed marketplace', { 'claude-plugins-official': refreshedOfficial }],
+  ['a removed official timestamp', { ...marketplaceRegistry, 'claude-plugins-official': { source: officialMarketplace.source } }],
+  ['an added official timestamp', marketplaceRegistry],
+  ['formatting alone', marketplaceRegistry],
+  ['unparsable JSON after', null],
+  ['unparsable JSON before', marketplaceRegistry],
+] as const)('fails on registry changes involving %s', async (kind, afterValue) => {
+  const original = kind === 'unparsable JSON before' ? '{ broken:'
+    : kind === 'an added official timestamp'
+    ? JSON.stringify({ ...marketplaceRegistry, 'claude-plugins-official': { source: officialMarketplace.source } })
+    : undefined;
+  const { path, paths, before } = await marketplaceFixture(original);
+  await writeFile(path, afterValue ? JSON.stringify(afterValue, null, 2) : '{ broken:');
+  const after = await captureDailyState(paths);
+  expect(() => assertDailyState(before, after)).toThrow(path);
+});
+
+test('fails on a registry mode change even with an official refresh', async () => {
+  const { path, paths, before } = await marketplaceFixture();
+  await writeFile(path, JSON.stringify({ ...marketplaceRegistry, 'claude-plugins-official': refreshedOfficial }));
+  await chmod(path, 0o400);
+  const after = await captureDailyState(paths);
+  expect(() => assertDailyState(before, after)).toThrow(path);
 });
