@@ -9,7 +9,8 @@ import { parseCodexAppEvidence } from './codex-app-evidence.ts';
 import { parseSession } from './harness.ts';
 import { removeCodexHome } from './isolation.ts';
 import { matchesT3Prompt } from './t3-prompt.ts';
-import { bindsDelegatedCompletion, evidenceObject, type T3Completion, type T3Lane, type T3NativeCall } from './t3-completion.ts';
+import { evidenceObject, validateDelegatedCompletion, type T3Completion, type T3CompletionTarget, type T3NativeCall } from './t3-completion.ts';
+import { t3Model } from '../features/recipes.ts';
 import type { NativeWritePolicy } from './command-policy.ts';
 import type { SessionRecord } from './types.ts';
 
@@ -29,7 +30,7 @@ export interface T3Config {
 export interface AppCase {
   harness: 'claude' | 'codex';
   projectSkill?: boolean;
-  completionTarget?: T3Lane;
+  completionTarget?: T3CompletionTarget;
   pluginRoot: string;
   workspace: string;
   fixture: string;
@@ -47,12 +48,12 @@ interface AppRequest {
   parentThreadId: string;
   target: { providerInstanceId: string; model: string };
   runnerTarget?: { providerInstanceId: string; model: string };
-  completionTarget?: T3Lane;
+  completionTarget?: T3CompletionTarget;
   task: string;
   responsePath: string;
 }
 type JsonObject = Record<string, any>;
-type AppIdentity = { threadId: string; providerId: string; runId: string; completion?: T3Completion };
+type AppIdentity = { threadId: string; providerId: string; runId: string; completion?: T3Completion<T3CompletionTarget> };
 type Driver = 'claude' | 'codex';
 export interface AppRouteEvidence { providerInstanceId: string; model: string; efforts: string[] }
 export function t3Config(value: unknown): T3Config {
@@ -117,26 +118,52 @@ export function validateAppTerminalReply(request: AppRequest, reply: JsonObject,
   const identity = { threadId: status.childThreadId, providerId: status.providerInstanceId, runId: status.childRunId };
   if (status.latestTerminalRunId === status.childRunId && thread.runCount === 1) return identity;
 
-  const target = request.completionTarget ?? request.runnerTarget;
-  const later = activity.recentRuns?.find((r: JsonObject) => r.runId === status.latestTerminalRunId);
-  const error = new Error('T3 completion delivery is not one completed run for the original child without a new prompt');
-  if (!target || status.status !== 'completed' || thread.runCount !== 2 || activity.recentRuns?.length !== 2
-    || prompts.length !== 1 || run.ordinal !== 1 || later?.ordinal !== 2 || later.status !== 'completed'
-    || [run, later].some(r => r.providerInstanceId !== request.target.providerInstanceId || r.model !== request.target.model
-      || r.executedModel != null && r.executedModel !== request.target.model)
-    || !(Date.parse(later.requestedAt) >= Date.parse(run.completedAt)) || !(Date.parse(later.completedAt) >= Date.parse(later.requestedAt))
-    || status.hasPendingQuestion !== false || status.pendingApproval !== null || status.waitTimedOut !== false
-    || thread.pendingRequestCount !== 0 || !Array.isArray(thread.pendingBackgroundTasks) || thread.pendingBackgroundTasks.length !== 0) throw error;
+  const target = request.completionTarget;
+  if (!target) throw new Error('T3 completion delivery case did not designate a delegated child');
+  if (status.status !== 'completed') throw new Error('T3 completion delivery task status must be completed');
+  if (thread.runCount !== 2) throw new Error('T3 completion delivery thread run count must be two');
+  if (activity.recentRuns?.length !== 2) throw new Error('T3 completion delivery recent run count must be two');
+  if (prompts.length !== 1) throw new Error('T3 completion delivery requires one original user prompt');
+  if (run.ordinal !== 1) throw new Error('T3 completion delivery original run ordinal must be one');
+  const later = activity.recentRuns.find((r: JsonObject) => r.runId === status.latestTerminalRunId);
+  if (!later || later === run) throw new Error('T3 completion delivery missing a distinct delivery run');
+  if (later.ordinal !== 2) throw new Error('T3 completion delivery delivery run ordinal must be two');
+  if (later.status !== 'completed') throw new Error('T3 completion delivery run status must be completed');
+  const sameRoute = (r: JsonObject) => r.providerInstanceId === request.target.providerInstanceId && r.model === request.target.model
+    && (r.executedModel == null || r.executedModel === request.target.model);
+  if (!sameRoute(run)) throw new Error('T3 completion delivery original run route mismatch');
+  if (!sameRoute(later)) throw new Error('T3 completion delivery run route mismatch for the delivery run');
+  if (!(Date.parse(later.requestedAt) >= Date.parse(run.completedAt))) throw new Error('T3 completion delivery requested before the original run completed');
+  if (!(Date.parse(later.completedAt) >= Date.parse(later.requestedAt))) throw new Error('T3 completion delivery completed before it was requested');
+  if (status.hasPendingQuestion !== false) throw new Error('T3 completion delivery has a pending question');
+  if (status.pendingApproval !== null) throw new Error('T3 completion delivery has a pending approval');
+  if (status.waitTimedOut !== false) throw new Error('T3 completion delivery wait did not report success');
+  if (thread.pendingRequestCount !== 0) throw new Error('T3 completion delivery has a pending request');
+  if (!Array.isArray(thread.pendingBackgroundTasks) || thread.pendingBackgroundTasks.length !== 0) throw new Error('T3 completion delivery has a pending background task');
+
+  if (activity.items.length !== thread.itemCount) throw new Error('T3 completion delivery requires the complete activity list');
+  const positions = activity.items.map((item: JsonObject) => item.position);
+  if (positions.some((position: number) => !Number.isSafeInteger(position) || position < 0)) throw new Error('T3 completion delivery requires valid activity positions');
+  if (new Set(positions).size !== positions.length) throw new Error('T3 completion delivery requires unique activity positions');
   const items = activity.items.filter((item: JsonObject) => item.runId === later.runId);
-  const owned = (item: JsonObject) => item.sourceThreadId === identity.threadId && item.visibility === 'local'
-    && item.status === 'completed' && item.textTruncated === false;
   const children = activity.items.filter((item: JsonObject) => item.type === 'subagent');
   const notices = items.filter((item: JsonObject) => item.type === 'notification');
+  if (children.length !== 1) throw new Error('T3 completion delivery requires one delegated child item');
+  if (notices.length !== 1) throw new Error('T3 completion delivery requires one notification in run 2');
   const [child] = children, [notice] = notices;
-  if (children.length !== 1 || notices.length !== 1 || items[0] !== notice || !owned(child) || !owned(notice)
-    || child.runId !== run.runId || typeof child.subagentId !== 'string' || !child.subagentId
-    || typeof child.title !== 'string' || !child.title || typeof child.text !== 'string'
-    || notice.createdBy !== null || notice.creationSource !== null || notice.text !== `Delegated task "${child.title}" finished`) throw error;
+  const owned = (item: JsonObject) => item.sourceThreadId === identity.threadId && item.visibility === 'local';
+  const complete = (item: JsonObject) => item.status === 'completed' && item.textTruncated === false;
+  if (child.runId !== run.runId) throw new Error('T3 completion delivery child item must belong to run 1');
+  if (!owned(child)) throw new Error('T3 completion delivery child item must be owned by this thread');
+  if (!complete(child)) throw new Error('T3 completion delivery child item must be complete');
+  if (typeof child.subagentId !== 'string' || !child.subagentId) throw new Error('T3 completion delivery missing child task id');
+  if (typeof child.title !== 'string' || !child.title) throw new Error('T3 completion delivery missing child title');
+  if (typeof child.text !== 'string') throw new Error('T3 completion delivery missing child summary');
+  if (items.some((item: JsonObject) => item.position < notice.position)) throw new Error('T3 completion delivery notification must open run 2');
+  if (!owned(notice)) throw new Error('T3 completion delivery notification must be owned by this thread');
+  if (!complete(notice)) throw new Error('T3 completion delivery notification must be complete');
+  if (notice.createdBy !== null || notice.creationSource !== null) throw new Error('T3 completion delivery notification must be system-generated');
+  if (notice.text !== `Delegated task "${child.title}" finished`) throw new Error('T3 completion delivery notification text does not match the child');
   return { ...identity, completion: { taskId: child.subagentId, title: child.title, summary: child.text, target } };
 }
 
@@ -152,7 +179,8 @@ export function capabilityRoutes(request: AppRequest, reply: JsonObject, started
   const at = Date.parse(receipt?.capturedAt);
   if (!(at >= started && at <= Date.parse(run?.requestedAt)) || catalog?.parentThreadId !== request.parentThreadId) throw new Error('Missing fresh coordinating-parent capability receipt');
   const routes: AppRouteEvidence[] = [];
-  for (const target of [request.target, ...request.runnerTarget ? [request.runnerTarget] : [], ...request.completionTarget ? [request.completionTarget] : []]) {
+  const completion = request.completionTarget;
+  for (const target of [request.target, ...request.runnerTarget ? [request.runnerTarget] : [], ...completion && 'model' in completion ? [completion] : []]) {
     const provider = catalog.providers?.find((p: JsonObject) => p.providerInstanceId === target.providerInstanceId);
     const model = provider?.models?.find((m: JsonObject) => m.id === target.model);
     if (!provider?.canRunChildTask || !model) throw new Error('Requested route is absent from the live capability catalog');
@@ -246,7 +274,10 @@ function claudeT3Call(events: JsonObject[], name: string): T3NativeCall | undefi
   const result = results[0]?.block;
   if (results.length !== 1 || result?.is_error === true || typeof result?.content !== 'string') return;
   if (blocks.indexOf(results[0]!) <= blocks.indexOf(call!)) return;
-  const args = evidenceObject(call?.block.input), payload = evidenceObject(JSON.parse(result.content));
+  let decoded: unknown;
+  try { decoded = JSON.parse(result.content); }
+  catch { throw new Error(`Claude completion ${name.slice('mcp__t3-code__'.length)} result is not JSON`); }
+  const args = evidenceObject(call?.block.input), payload = evidenceObject(decoded);
   if (args && payload) return { id, arguments: args, result: payload };
 }
 
@@ -256,10 +287,11 @@ function validateClaudeCompletion(native: string, prompts: JsonObject[], request
   const boundary = events.findIndex(event => event.type === 'result');
   const delegate = 'mcp__t3-code__delegate_task', status = 'mcp__t3-code__task_status';
   const dispatched = claudeT3Call(events.slice(0, boundary), delegate), terminal = claudeT3Call(events.slice(boundary + 1), status);
-  if (prompts.length !== 2 || boundary < 0 || !dispatched || !terminal || dispatched.id === terminal.id
-    || !bindsDelegatedCompletion(completion, dispatched, terminal, claudePromptText(prompts[1]), 'claude')) {
-    throw new Error('Claude extra prompt is not a bound delegated completion');
-  }
+  if (prompts.length !== 2) throw new Error('Claude completion delivery requires exactly two native prompts');
+  if (!dispatched) throw new Error('Claude completion delivery has no successful native delegate_task in run 1');
+  if (!terminal) throw new Error('Claude completion delivery has no successful native task_status in run 2');
+  if (dispatched.id === terminal.id) throw new Error('Claude completion delivery must use distinct native tool ids');
+  validateDelegatedCompletion(completion, dispatched, terminal, claudePromptText(prompts[1]), 'claude');
   return new Map([[dispatched.id, delegate], [terminal.id, status]]);
 }
 
@@ -514,7 +546,11 @@ export class T3App {
     if (c.harness === 'codex' && !launches.some(line => / codex \d+$/.test(line))) throw new Error("No Codex app-server started through this run's launcher; an app-server from before this run may still serve the verification instance");
     const routes = capabilityRoutes(request, reply, c.started);
     const evidence = [raw, binding, caseLaunches];
-    const completion = identity.completion;
+    const delivery = identity.completion;
+    const completion = delivery && { ...delivery, target: 'model' in delivery.target ? delivery.target : {
+      providerInstanceId: delivery.target.providerInstanceId,
+      model: t3Model(routes.filter(route => route.providerInstanceId === delivery.target.providerInstanceId).map(route => route.model), delivery.target.modelSelector),
+    } };
     if (c.harness === 'claude') {
       validateClaudeLaunch(collected.native, collected.launches, request.target.model, this.launcher('claude'), undefined, completion ? 2 : 1);
       const completionCalls = completion ? validateClaudeCompletion(collected.native, collected.prompts, request, completion) : undefined;

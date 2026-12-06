@@ -22,7 +22,7 @@ test('binds the completed original child run to its case and parent', () => {
   expect(validateAppReply(request, reply(), started)).toEqual({ threadId: 'child', providerId: 'candidate', runId: 'run' });
 });
 
-const nestedLane = { providerInstanceId: 'selected-proxy', model: 'selected-model' };
+const nestedLane = { providerInstanceId: 'codex_cliproxy', model: 'kimi-k3.1-pro' };
 const delivery = { taskId: 'nested-task', title: 'owned probe', summary: 'PONG', target: nestedLane };
 function deliveryReply(target: typeof request.target) {
   const r = reply();
@@ -33,38 +33,90 @@ function deliveryReply(target: typeof request.target) {
   const child = { ...item, type: 'subagent', runId: 'run', subagentId: delivery.taskId, title: delivery.title, text: delivery.summary };
   const notice = { ...item, type: 'notification', runId: 'delivery', createdBy: null, creationSource: null,
     text: `Delegated task "${delivery.title}" finished` };
-  const prompt = { ...item, ...r.activity.items[0]! };
+  const prompt = { ...item, ...r.activity.items[0]!, position: 0 };
+  const assistant = { ...item, type: 'assistant_message', runId: 'delivery', text: 'Delivered.' };
   return { ...r, status: { ...r.status, ...target, executedModel: target.model, latestTerminalRunId: 'delivery',
     hasPendingQuestion: false, pendingApproval: null, waitTimedOut: false },
-    activity: { thread: { ...r.activity.thread, ...target, latestRunId: 'delivery', runCount: 2,
-      pendingRequestCount: 0, pendingBackgroundTasks: [] }, recentRuns: [continued, run], items: [prompt, child, notice] } };
+    activity: { thread: { ...r.activity.thread, ...target, latestRunId: 'delivery', runCount: 2, itemCount: 4,
+      pendingRequestCount: 0, pendingBackgroundTasks: [] }, recentRuns: [continued, run],
+      items: [prompt, { ...child, position: 1 }, { ...notice, position: 2 }, { ...assistant, position: 3 }] } };
 }
 
-for (const harness of ['claude', 'codex']) {
-  const target = harness === 'claude' ? request.target : { providerInstanceId: 'verify-codex', model: 'codex-model' };
-  const probe = { ...request, target, ...(harness === 'codex' ? { runnerTarget: nestedLane } : { completionTarget: nestedLane }) };
-  test(`${harness} binds one completed T3 delivery to the original run's own child`, () => {
-    expect(validateAppReply(probe, deliveryReply(target), started)).toEqual({
-      threadId: 'child', providerId: target.providerInstanceId, runId: 'run', completion: delivery,
-    });
-  });
-  test.each(['third run', 'new prompt', 'different child notification', 'missing notification', 'wrong parent lane', 'pending run', 'pending request'])
-    (`${harness} rejects %s during T3 completion delivery`, shape => {
-      const r = deliveryReply(target);
-      const continued = r.activity.recentRuns[0]!;
-      if (shape === 'third run') {
-        r.activity.thread.runCount = 3;
-        r.activity.recentRuns.unshift({ ...continued, runId: 'third', ordinal: 3 });
-      }
-      if (shape === 'new prompt') r.activity.items.push({ ...r.activity.items[0]!, type: 'user_message', runId: 'delivery', text: 'Do more work' });
-      if (shape === 'different child notification') r.activity.items[2]!.text = 'Delegated task "another probe" finished';
-      if (shape === 'missing notification') r.activity.items.pop();
-      if (shape === 'wrong parent lane') continued.model = 'foreign';
-      if (shape === 'pending run') continued.status = 'waiting';
-      if (shape === 'pending request') r.activity.thread.pendingRequestCount = 1;
-      expect(() => validateAppReply(probe, r, started)).toThrow('T3 completion delivery');
-    });
+type DeliveryReply = ReturnType<typeof deliveryReply>;
+const completionCase = { ...request, completionTarget: nestedLane };
+const runnerTarget = { providerInstanceId: 'runner', model: 'runner-model' };
+const codexTarget = { providerInstanceId: 'verify-codex', model: 'codex-model' };
+function addActivity(r: DeliveryReply, item: DeliveryReply['activity']['items'][number]) {
+  r.activity.items.push({ ...item, position: r.activity.thread.itemCount++ });
 }
+
+test('binds full newest-first T3 activity to the original child of an opted-in case', () => {
+  const r = deliveryReply(codexTarget);
+  r.activity.items.reverse();
+  expect(validateAppReply({ ...completionCase, target: codexTarget, runnerTarget }, r, started)).toEqual({
+    threadId: 'child', providerId: codexTarget.providerInstanceId, runId: 'run', completion: delivery,
+  });
+});
+test.each([['Claude', request], ['Codex with a runner baseline', { ...request, target: codexTarget, runnerTarget }]] as const)
+  ('rejects a delivery for %s when the case does not designate a child', (_, probe) => {
+    expect(() => validateAppReply(probe, deliveryReply(probe.target), started)).toThrow('did not designate a delegated child');
+  });
+test.each<[string, (r: DeliveryReply) => void, string]>([
+  ['wrong run count', r => { r.activity.thread.runCount++; }, 'thread run count'],
+  ['reported failure', r => {
+    r.status.status = r.status.latestTerminalStatus = r.activity.thread.status = r.activity.recentRuns[1]!.status = 'failed';
+  }, 'task status must be completed'],
+  ['mismatching thread latest run', r => { r.activity.thread.latestRunId = 'unrelated'; }, 'activity route/run mismatch'],
+  ['missing delivery run', r => { r.activity.recentRuns[0]!.runId = 'unrelated'; }, 'missing a distinct delivery run'],
+  ['same run id twice', r => {
+    r.status.latestTerminalRunId = r.activity.thread.latestRunId = 'run';
+    r.activity.recentRuns[0]!.runId = 'unrelated';
+  }, 'missing a distinct delivery run'],
+  ['extra recent run', r => { r.activity.recentRuns.push({ ...r.activity.recentRuns[0]!, runId: 'third', ordinal: 3 }); }, 'recent run count'],
+  ['new prompt', r => addActivity(r, { ...r.activity.items[0]!, runId: 'delivery', text: 'Do more work' }), 'one original user prompt'],
+  ['wrong original ordinal', r => { r.activity.recentRuns[1]!.ordinal = 3; }, 'original run ordinal'],
+  ['wrong delivery ordinal', r => { r.activity.recentRuns[0]!.ordinal = 3; }, 'delivery run ordinal'],
+  ['pending delivery run', r => { r.activity.recentRuns[0]!.status = 'waiting'; }, 'delivery run status'],
+  ['wrong original lane', r => { r.activity.recentRuns[1]!.model = 'foreign'; }, 'original run route'],
+  ['wrong original provider', r => { r.activity.recentRuns[1]!.providerInstanceId = 'foreign'; }, 'original run route'],
+  ['wrong delivery lane', r => { r.activity.recentRuns[0]!.model = 'foreign'; }, 'delivery run route'],
+  ['wrong delivery provider', r => { r.activity.recentRuns[0]!.providerInstanceId = 'foreign'; }, 'delivery run route'],
+  ['wrong executed model', r => { r.activity.recentRuns[0]!.executedModel = 'foreign'; }, 'delivery run route'],
+  ['early delivery request', r => { r.activity.recentRuns[0]!.requestedAt = '2026-10-14T00:00:01Z'; }, 'requested before the original run completed'],
+  ['early delivery completion', r => { r.activity.recentRuns[0]!.completedAt = '2026-10-14T00:00:02Z'; }, 'completed before it was requested'],
+  ['pending question', r => { r.status.hasPendingQuestion = true; }, 'pending question'],
+  ['pending approval', r => Object.assign(r.status, { pendingApproval: {} }), 'pending approval'],
+  ['timed out wait', r => { r.status.waitTimedOut = true; }, 'wait did not report success'],
+  ['missing wait state', r => Object.assign(r.status, { waitTimedOut: undefined }), 'wait did not report success'],
+  ['pending request', r => { r.activity.thread.pendingRequestCount = 1; }, 'pending request'],
+  ['pending background task', r => Object.assign(r.activity.thread, { pendingBackgroundTasks: [{ taskId: 'another-task' }] }), 'pending background task'],
+  ['invalid background task list', r => Object.assign(r.activity.thread, { pendingBackgroundTasks: { length: 0 } }), 'pending background task'],
+  ['missing background task list', r => Object.assign(r.activity.thread, { pendingBackgroundTasks: undefined }), 'pending background task'],
+  ['truncated activity list', r => { r.activity.items.pop(); }, 'complete activity list'],
+  ['duplicate position', r => { r.activity.items[3]!.position = r.activity.items[2]!.position; }, 'unique activity positions'],
+  ['negative activity position', r => { r.activity.items[3]!.position = -1; }, 'valid activity positions'],
+  ['unreadable position', r => Object.assign(r.activity.items[3]!, { position: undefined }), 'valid activity positions'],
+  ['another child', r => addActivity(r, { ...r.activity.items[1]! }), 'one delegated child item'],
+  ['no notification', r => { r.activity.items[2]!.type = 'assistant_message'; }, 'one notification'],
+  ['another notification', r => addActivity(r, { ...r.activity.items[2]! }), 'one notification'],
+  ['late notification in ascending position', r => { r.activity.items[3]!.position = 2; r.activity.items[2]!.position = 3; }, 'notification must open run 2'],
+  ['child in delivery run', r => { r.activity.items[1]!.runId = 'delivery'; }, 'child item must belong to run 1'],
+  ['foreign child', r => { r.activity.items[1]!.sourceThreadId = 'foreign'; }, 'child item must be owned'],
+  ['foreign notice', r => { r.activity.items[2]!.sourceThreadId = 'foreign'; }, 'notification must be owned'],
+  ['inherited child', r => { r.activity.items[1]!.visibility = 'inherited'; }, 'child item must be owned'],
+  ['unfinished notice', r => { r.activity.items[2]!.status = 'pending'; }, 'notification must be complete'],
+  ['truncated child summary', r => { r.activity.items[1]!.textTruncated = true; }, 'child item must be complete'],
+  ['missing child task id', r => Object.assign(r.activity.items[1]!, { subagentId: '' }), 'child task id'],
+  ['missing child title', r => Object.assign(r.activity.items[1]!, { title: '' }), 'child title'],
+  ['missing child summary', r => Object.assign(r.activity.items[1]!, { text: null }), 'child summary'],
+  ['notice has an author', r => Object.assign(r.activity.items[2]!, { createdBy: 'agent' }), 'notification must be system-generated'],
+  ['notice has a source', r => Object.assign(r.activity.items[2]!, { creationSource: 'mcp' }), 'notification must be system-generated'],
+  ['different child notification', r => { r.activity.items[2]!.text = 'Delegated task "another probe" finished'; }, 'notification text does not match the child'],
+])('rejects %s during T3 completion delivery', (_, mutate, reason) => {
+  const r = deliveryReply(request.target);
+  mutate(r);
+  expect(() => validateAppReply(completionCase, r, started)).toThrow(reason);
+});
 for (const [label, mutate] of [
   ['stale case', (r: any) => { r.requestId = 'old'; }],
   ['waiting task', (r: any) => { r.status.status = 'running'; }],
@@ -345,33 +397,43 @@ function claudeCaseLog(a: Awaited<ReturnType<typeof fakeApp>>, provider: string,
     + candidateSession(a.c.pluginRoot, model, result).map(event => native(provider, thread, '2026-10-14T00:00:02Z', event)).join('');
 }
 async function codexCaseLog(a: Awaited<ReturnType<typeof fakeApp>>, target: { providerInstanceId: string; model: string },
-  prompt: string, nestedSender: string): Promise<string> {
+  prompt: string, nestedSender: string, resumed?: { model: string; executedModel: string | null }): Promise<string> {
   const sessionId = '01a13964-c4a5-71d2-8fd3-fde0382ef425', turnId = 'codex-turn', childThreadId = 'claude-child';
-  const { providerInstanceId, model } = a.app.runnerRoute;
+  const { providerInstanceId } = a.app.runnerRoute, model = resumed?.model ?? a.app.runnerRoute.model;
   const effort = 'max', childTask = 'Reply PONG.';
   const path = join(a.c.env.CODEX_HOME!, 'sessions', `rollout-${sessionId}.jsonl`);
   await mkdir(join(path, '..'), { recursive: true });
-  const rolloutEvent = (type: string) => ({ type: 'event_msg', payload: { type, turn_id: turnId } });
+  const child = { childThreadId, providerInstanceId, model, childRunId: 'child-run', taskId: delivery.taskId };
+  const next = 'delivery';
+  const notice = `Delegated task ${delivery.taskId} (${delivery.title}) [completed]:\nPONG`;
+  const rolloutEvent = (type: string, turn = turnId) => ({ type: 'event_msg', payload: { type, turn_id: turn } });
+  const rolloutPrompt = (text: string, turn: string) => ({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }],
+    internal_chat_message_metadata_passthrough: { turn_id: turn, content_item_kinds: ['user.text'] } } });
   await writeFile(path, [
     { type: 'session_meta', payload: { id: sessionId, session_id: sessionId, originator: 'T3 Code', timestamp: new Date(started).toISOString() } },
-    rolloutEvent('task_started'),
-    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }],
-      internal_chat_message_metadata_passthrough: { turn_id: turnId, content_item_kinds: ['user.text'] } } },
-    rolloutEvent('task_complete'),
+    rolloutEvent('task_started'), rolloutPrompt(prompt, turnId), rolloutEvent('task_complete'),
+    ...resumed ? [rolloutEvent('task_started', next), rolloutPrompt(notice, next), rolloutEvent('task_complete', next)] : [],
   ].map(row => JSON.stringify(row)).join('\n') + '\n');
-  const item = (item: object) => ({ method: 'item/completed', params: { threadId: sessionId, turnId, item } });
-  const turn = (event: string, status: string) => ({ method: `turn/${event}`, params: { threadId: sessionId, turn: { id: turnId, status, error: null } } });
+  const item = (item: object, turn = turnId) => ({ method: 'item/completed', params: { threadId: sessionId, turnId: turn, item } });
+  const turn = (event: string, status: string, id = turnId) => ({ method: `turn/${event}`, params: { threadId: sessionId, turn: { id, status, error: null } } });
+  const user = (id: string, text: string) => ({ type: 'userMessage', id, content: [{ type: 'text', text }] });
+  const tool = (id: string, tool: string, args: object, result: object) => ({ type: 'mcpToolCall', id, server: 't3-code', tool,
+    status: 'completed', error: null, arguments: args, result: { structuredContent: result } });
   const events = [
     { method: 'thread/started', params: { thread: { id: sessionId, sessionId, originator: 'T3 Code', forkedFromId: null, parentThreadId: null,
       turns: [], createdAt: started / 1000, path, cwd: a.c.workspace, model: target.model } } },
     ...['starting', 'ready'].map(status => ({ method: 'mcpServer/startupStatus/updated',
       params: { threadId: sessionId, name: 't3-code', status, error: null, failureReason: null } })),
-    turn('started', 'inProgress'),
-    item({ type: 'userMessage', id: 'request', content: [{ type: 'text', text: prompt }] }),
-    item({ type: 'mcpToolCall', id: 'delegate', server: 't3-code', tool: 'delegate_task', status: 'completed', error: null,
-      arguments: { target: { model, options: { effort } }, task: childTask }, result: { structuredContent: { childThreadId, providerInstanceId, model } } }),
+    turn('started', 'inProgress'), item(user('request', prompt)),
+    item(tool('delegate', 'delegate_task', { target: { providerInstanceId, model, options: { effort } }, task: childTask,
+      ...(resumed ? { mode: 'async', title: delivery.title } : {}) }, child)),
     turn('completed', 'completed'),
   ];
+  if (resumed) events.push(turn('started', 'inProgress', next), item(user('notification', notice), next),
+    item(tool('status', 'task_status', { taskId: child.taskId }, { ...child, status: 'completed', workState: 'result_available',
+      latestTerminalRunId: child.childRunId, latestTerminalStatus: 'completed', hasPendingChildRuns: false, hasPendingQuestion: false,
+      pendingApproval: null, waitTimedOut: false, executedModel: resumed.executedModel, summary: delivery.summary }), next),
+    turn('completed', 'completed', next));
   return events.map(event => native(target.providerInstanceId, sessionId, '2026-10-14T00:00:02Z', event, 'codex')).join('')
     + claudeCaseLog(a, providerInstanceId, childThreadId, model, `${agentStamp(nestedSender)}\n\n${childTask}`, { effort, result: 'PONG' });
 }
@@ -403,8 +465,34 @@ async function answerCase(a: Awaited<ReturnType<typeof fakeApp>>, {
 const idle = (a: Awaited<ReturnType<typeof fakeApp>>) => Promise.all(['claude', 'codex'].map(driver => readFile(join(a.launcherDirectory, driver), 'utf8')));
 const passThrough = [launcherScript({ real: '/usr/bin/true' }), launcherScript({ real: '/usr/bin/true' })];
 
-test.each(['accepted', 'another child', 'another lane', 'extra prompt', 'forbidden command'])
-  ('Claude checks both native turns of a T3 completion delivery (%s)', async shape => {
+test.each([
+  ['accepted', ''],
+  ['another child', 'prompt does not match the delegated completion'],
+  ['another lane', 'terminal route'],
+  ['extra prompt', 'exactly two native prompts'],
+  ['wrong original prompt', 'Claude native prompt does not match'],
+  ['appended text', 'prompt does not match the delegated completion'],
+  ['short notification', 'prompt does not match the delegated completion'],
+  ['wrong executed model', 'executed model'],
+  ['null executed model', 'executed model'],
+  ['changed init', 'changed the native launch inventory'],
+  ['failed second result', 'successful terminal result for each native turn'],
+  ['overlapping turns', 'Claude terminal result precedes init'],
+  ['unbound MCP call', 'Forbidden MCP tool'],
+  ['sidechain completion id', 'Forbidden MCP tool'],
+  ['replayed completion id', 'Forbidden MCP tool'],
+  ['message between turns', 'outside native session boundaries'],
+  ['errored dispatch', 'no successful native delegate_task'],
+  ['second dispatch in run 1', 'no successful native delegate_task'],
+  ['dispatch in run 2', 'no successful native delegate_task'],
+  ['status in run 1', 'no successful native task_status'],
+  ['early dispatch result', 'no successful native delegate_task'],
+  ['shared tool id', 'distinct native tool ids'],
+  ['second init cwd', 'query launch does not match'],
+  ['missing completion lane from catalog', 'absent from the live capability catalog'],
+  ['non-JSON status', 'task_status result is not JSON'],
+  ['forbidden command', 'Forbidden command'],
+])('Claude checks both native turns of a T3 completion delivery (%s)', async (shape, reason) => {
     const a = await preparedApp();
     const c = { ...a.c, completionTarget: nestedLane };
     const work = a.app.record(c).then(value => ({ value }), (error: Error) => ({ error }));
@@ -416,35 +504,91 @@ test.each(['accepted', 'another child', 'another lane', 'extra prompt', 'forbidd
     const outgoing = (payload: object, at: string) => native(p.target.providerInstanceId, 'child', at, payload, 'claude', 'outgoing');
     const incoming = (payload: object, at: string) => native(p.target.providerInstanceId, 'child', at, { session_id: 'sdk-session', ...payload });
     const [hookStarted, hookResponse, init, terminal] = candidateSession(c.pluginRoot, p.target.model);
-    const tool = (id: string, name: string, input: object, result: object | string, at: string) =>
-      incoming({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id, name, input }] } }, at)
+    const use = (id: string, name: string, input: object, at: string, origin: object = {}) =>
+      incoming({ type: 'assistant', parent_tool_use_id: null, ...origin, message: { content: [{ type: 'tool_use', id, name, input }] } }, at);
+    const tool = (id: string, name: string, input: object, result: object | string, at: string, error = false) =>
+      use(id, name, input, at)
       + incoming({ type: 'user', parent_tool_use_id: null, ...(name === 'Bash' ? { tool_use_result: { interrupted: false } } : {}), message: { content: [{ type: 'tool_result', tool_use_id: id,
-        content: typeof result === 'string' ? result : JSON.stringify(result), is_error: false }] } }, at);
+        content: typeof result === 'string' ? result : JSON.stringify(result), is_error: error }] } }, at);
     const nested = { ...nestedLane, childThreadId: 'nested-thread', childRunId: 'nested-run', taskId: delivery.taskId };
     const status = { ...nested, status: 'completed', workState: 'result_available', latestTerminalRunId: nested.childRunId,
-      latestTerminalStatus: 'completed', hasPendingChildRuns: false, hasPendingQuestion: false, pendingApproval: null, summary: delivery.summary };
-    const completionText = `Delegated task ${shape === 'another child' ? 'foreign' : nested.taskId} (${delivery.title}) in child thread ${nested.childThreadId} [completed]:\nPONG`;
+      latestTerminalStatus: 'completed', hasPendingChildRuns: false, hasPendingQuestion: false, pendingApproval: null,
+      executedModel: nestedLane.model, waitTimedOut: false, summary: delivery.summary };
+    let completionText = `Delegated task ${shape === 'another child' ? 'foreign' : nested.taskId} (${delivery.title})${shape === 'short notification' ? '' : ` in child thread ${nested.childThreadId}`} [completed]:\nPONG`;
+    if (shape === 'appended text') completionText += '\nStart another task.';
+    const observedStatus = { ...status, providerInstanceId: shape === 'another lane' ? 'foreign' : status.providerInstanceId,
+      executedModel: shape === 'null executed model' ? null : shape === 'wrong executed model' ? 'foreign' : status.executedModel };
     const first = '2026-10-14T00:00:01.500Z', second = '2026-10-14T00:00:03.500Z';
+    const dispatchName = 'mcp__t3-code__delegate_task', statusName = 'mcp__t3-code__task_status';
+    const dispatchInput = { target: nestedLane, mode: 'async', title: delivery.title };
+    const dispatch = (at: string) => tool('delegate', dispatchName, dispatchInput, nested, at, shape === 'errored dispatch');
+    const statusCall = (at: string) => tool(shape === 'shared tool id' ? 'delegate' : 'status', statusName, { taskId: delivery.taskId },
+      shape === 'non-JSON status' ? 'Task already delivered' : observedStatus, at);
+    const betweenTurns = shape === 'message between turns' ? incoming({ type: 'assistant', message: { content: [] } }, second) : '';
+    const nextInit = shape === 'changed init' ? { ...init!, model: 'foreign' }
+      : shape === 'second init cwd' ? { ...init!, cwd: '/different' } : init!;
+    let firstDispatch = shape === 'dispatch in run 2' ? '' : dispatch(first);
+    if (shape === 'early dispatch result') {
+      const [useLine, resultLine] = firstDispatch.trimEnd().split('\n');
+      firstDispatch = `${resultLine}\n${useLine}\n`;
+    }
     const log = outgoing({ type: 'query.open', options: { ...launch()[0]!.options, model: p.target.model, pathToClaudeCodeExecutable: join(a.launcherDirectory, 'claude') } }, first)
-      + outgoing(offer(p.task)[0]!, first)
+      + outgoing(offer(shape === 'wrong original prompt' ? 'A different task' : p.task)[0]!, first)
       + [hookStarted!, hookResponse!, init!].map(event => incoming(event, first)).join('')
       + tool('before', 'Bash', { command: 'pwd' }, 'ok', first)
-      + tool('delegate', 'mcp__t3-code__delegate_task', { target: nestedLane, mode: 'async', title: delivery.title }, nested, first)
-      + incoming(terminal!, first) + outgoing(offer(completionText)[0]!, second)
+      + firstDispatch
+      + (shape === 'second dispatch in run 1' ? tool('other-delegate', dispatchName, dispatchInput, nested, first) : '')
+      + (shape === 'status in run 1' ? statusCall(first) : '')
+      + (shape === 'overlapping turns' ? '' : incoming(terminal!, first))
+      + betweenTurns + outgoing(offer(completionText)[0]!, second)
       + (shape === 'extra prompt' ? outgoing(offer('Do more work')[0]!, second) : '')
-      + incoming(init!, second)
-      + tool('status', 'mcp__t3-code__task_status', { taskId: delivery.taskId },
-        { ...status, ...(shape === 'another lane' ? { providerInstanceId: 'foreign' } : {}) }, second)
+      + incoming(nextInit, second)
+      + (shape === 'overlapping turns' ? incoming(terminal!, second) : '')
+      + (shape === 'dispatch in run 2' ? dispatch(second) : '')
+      + (shape === 'status in run 1' ? '' : statusCall(second))
+      + (shape === 'unbound MCP call' ? use('extra', dispatchName, {}, second) : '')
+      + (shape === 'sidechain completion id' ? use('delegate', dispatchName, {}, second, { parent_tool_use_id: 'agent' }) : '')
+      + (shape === 'replayed completion id' ? use('delegate', dispatchName, {}, second, { isReplay: true }) : '')
       + tool('after', 'Bash', { command: shape === 'forbidden command' ? 'gh pr create' : 'ls' }, 'ok', second)
-      + incoming(terminal!, second);
+      + incoming(shape === 'failed second result' ? { ...terminal!, is_error: true } : terminal!, second);
     await writeFile(join(a.logsDirectory, 'events.case.log'), log);
     await save(p.responsePath, { ...r, capabilities: { capturedAt: '2026-10-14T00:00:00.500Z', result: { parentThreadId: 'parent',
-      providers: [p.target, nestedLane].map(target => ({ providerInstanceId: target.providerInstanceId, canRunChildTask: true, models: [{ id: target.model }] })) } } });
+      providers: [p.target, ...(shape === 'missing completion lane from catalog' ? [] : [nestedLane])].map(target => ({ providerInstanceId: target.providerInstanceId, canRunChildTask: true, models: [{ id: target.model }] })) } } });
     const result = await work;
     if (shape === 'accepted') expect(result).toMatchObject({ value: { record: { commands: ['pwd', 'ls'] } } });
-    else expect(result).toMatchObject({ error: expect.objectContaining({ message: expect.stringContaining(shape === 'forbidden command' ? 'Forbidden command' : 'delegated completion') }) });
+    else expect(result).toMatchObject({ error: expect.objectContaining({ message: expect.stringContaining(reason) }) });
     await a.app.cleanup();
   });
+
+test.each([
+  ['resolved revision', 'claude-opus-5-6', 'claude-opus-5-6', ''],
+  ['older dispatch', 'claude-opus-5-5', 'claude-opus-5-5', 'dispatch target route'],
+  ['weaker executed revision', 'claude-opus-5-6', 'claude-opus-5-5', 'executed model'],
+])('Codex delivery uses the recipe model from the live catalog (%s)', async (_, dispatch, executedModel, error) => {
+  const a = await preparedApp('codex');
+  const completionTarget = { providerInstanceId: a.app.runnerRoute.providerInstanceId, modelSelector: 'opus' };
+  const work = a.app.record({ ...a.c, completionTarget }).then(value => ({ value }), (failure: Error) => ({ error: failure.message }));
+  const p = await pending(a.root);
+  expect(p.completionTarget).toEqual(completionTarget);
+  await spawnLauncher(a, 'claude');
+  await spawnLauncher(a, 'codex');
+  const r = deliveryReply(p.target);
+  r.activity.items[0]!.text = p.task;
+  const log = await codexCaseLog(a, p.target, p.task, 'child', { model: dispatch, executedModel });
+  await writeFile(join(a.logsDirectory, 'events.case.log'), log);
+  const effort = [{ id: 'effort', values: ['max'] }];
+  await save(p.responsePath, { ...r, requestId: p.id, capabilities: { capturedAt: '2026-10-14T00:00:00.500Z', result: {
+    parentThreadId: 'parent', providers: [
+      { providerInstanceId: p.target.providerInstanceId, canRunChildTask: true, models: [{ id: p.target.model }] },
+      { providerInstanceId: completionTarget.providerInstanceId, canRunChildTask: true, models: [
+        { id: a.app.runnerRoute.model, options: effort }, { id: 'claude-opus-5-5', options: effort }, { id: 'claude-opus-5-6', options: effort },
+      ] },
+    ],
+  } } });
+  if (error) expect(await work).toMatchObject({ error: expect.stringContaining(error) });
+  else expect(await work).toMatchObject({ value: { record: { appTools: [expect.objectContaining({ tool: 'delegate_task' }), expect.objectContaining({ tool: 'task_status' })] } } });
+  await a.app.cleanup();
+});
 
 test('sequential cases arm candidate launchers and restore pass-through without editing T3 settings', async () => {
   const a = await fakeApp(), before = await readFile(a.settingsPath, 'utf8');

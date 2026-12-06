@@ -4,7 +4,7 @@ import { isAbsolute, join, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { assertAllowedWrite, forbiddenCommand, type NativeWritePolicy } from './command-policy.ts';
 import { matchesT3Prompt } from './t3-prompt.ts';
-import { bindsDelegatedCompletion, type T3Completion, type T3NativeCall } from './t3-completion.ts';
+import { validateDelegatedCompletion, type T3Completion, type T3NativeCall } from './t3-completion.ts';
 import type { SessionRecord } from './types.ts';
 
 type ObjectValue = Record<string, unknown>;
@@ -96,21 +96,23 @@ function userPrompts(items: ObjectValue[], expected: Pick<CodexAppEvidenceOption
 
 function completionPrompts(first: ObjectValue[], second: ObjectValue[], expected: CodexAppEvidenceOptions, completion: T3Completion): string[] {
   const original = userPrompts(first, expected);
+  if (original.length !== 1) throw new Error('Codex completion delivery requires exactly one original prompt');
   const messages = second.filter(item => item.type === 'userMessage');
-  const [message] = messages;
-  const call = (items: ObjectValue[], tool: string): T3NativeCall | undefined => {
+  if (messages.length !== 1) throw new Error('Codex completion delivery requires exactly one delivery prompt');
+  const call = (items: ObjectValue[], tool: string, after: number): T3NativeCall | undefined => {
     const matches = items.filter(item => item.type === 'mcpToolCall' && item.tool === tool);
     if (matches.length !== 1) return;
-    const item = matches[0]!, result = nativeToolResult(item);
+    const item = matches[0]!;
+    if (items.indexOf(item) <= after) return;
+    const result = nativeToolResult(item);
     if (result) return { id: string(item.id, 'completion tool id'), arguments: object(item.arguments), result };
   };
-  const dispatch = call(first.slice(first.findIndex(item => item.type === 'userMessage') + 1), 'delegate_task');
-  const terminal = message && call(second.slice(second.indexOf(message) + 1), 'task_status');
-  const text = message && itemText(message);
-  if (original.length !== 1 || messages.length !== 1 || text === undefined || !dispatch || !terminal
-    || !bindsDelegatedCompletion(completion, dispatch, terminal, text, 'codex')) {
-    throw new Error('Codex extra user message is not a bound delegated completion');
-  }
+  const dispatch = call(first, 'delegate_task', first.findIndex(item => item.type === 'userMessage'));
+  if (!dispatch) throw new Error('Codex completion delivery requires one delegate_task in run 1 after the original prompt');
+  const message = messages[0]!, terminal = call(second, 'task_status', second.indexOf(message));
+  if (!terminal) throw new Error('Codex completion delivery requires one task_status after the delivery prompt');
+  const text = itemText(message);
+  validateDelegatedCompletion(completion, dispatch, terminal, text, 'codex');
   return [...original, text];
 }
 async function checkFileChanges(changes: unknown, cwd: unknown, policy?: NativeWritePolicy): Promise<void> {
@@ -202,6 +204,7 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
         const item = object(params.item), id = string(item.id, 'item id');
         if (item.type === 'commandExecution' && forbiddenCommand(string(item.command, 'native command'))) throw new Error('Forbidden command in Codex candidate session');
         if (item.type === 'mcpToolCall' && (item.server !== 't3-code' || !allowedMcpTools.has(string(item.tool, 'MCP tool name')))) throw new Error('Forbidden MCP tool in Codex candidate session');
+        if (active !== firstTurn && item.type === 'mcpToolCall' && item.tool !== 'task_status') throw new Error('Forbidden MCP tool in Codex completion delivery');
         if (item.type === 'fileChange') await checkFileChanges(item.changes, thread.cwd, expected.writePolicy);
         if (itemIds.has(id)) throw new Error('Duplicate Codex completed item');
         if (event.method === 'item/started') {
