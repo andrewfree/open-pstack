@@ -447,16 +447,24 @@ function kimiOptions(raw: unknown, selection: KimiRunner): Record<string, string
 const shellKeywords = new Set(['{', 'if', '!', 'while', 'until', 'then', 'do', 'else', 'elif']);
 const lookupCommands = new Set(['whereis', 'hash', 'which', 'type']);
 const shellCommands = new Set(['bash', 'zsh', 'sh']);
+const timeoutOptions = { short: 'ks', long: ['kill-after', 'signal'] };
 const wrapperOptionsWithValues = new Map<string, { short?: string; long?: string[] }>([
   ['env', { short: 'uCS', long: ['unset', 'chdir', 'split-string', 'argv0'] }],
   ['xargs', { short: 'aEdIJLnPRsS',
     long: ['arg-file', 'eof', 'delimiter', 'replace', 'max-lines', 'max-args', 'max-procs', 'max-chars', 'process-slot-var'] }],
   ['sudo', { short: 'aCDghpRrTtuU',
     long: ['auth-type', 'close-from', 'chdir', 'group', 'host', 'prompt', 'chroot', 'role', 'command-timeout', 'type', 'user', 'other-user'] }],
+  ['doas', { short: 'Cu' }],
   ['exec', { short: 'a' }],
+  ['eval', {}],
   ['nohup', {}],
+  ['caffeinate', { short: 'tw' }],
+  ['arch', {}],
+  ['setsid', {}],
+  ['watch', { short: 'n', long: ['interval'] }],
   ['time', { short: 'fo', long: ['format', 'output'] }],
-  ['timeout', { short: 'ks', long: ['kill-after', 'signal'] }],
+  ['timeout', timeoutOptions],
+  ['gtimeout', timeoutOptions],
   ['nice', { short: 'n', long: ['adjustment'] }],
   ['ionice', { short: 'cnpPu', long: ['class', 'classdata', 'pid', 'pgid', 'uid'] }],
   ['stdbuf', { short: 'ioe', long: ['input', 'output', 'error'] }],
@@ -464,38 +472,56 @@ const wrapperOptionsWithValues = new Map<string, { short?: string; long?: string
   ['builtin', {}],
 ]);
 
+function isAnchoredKimiPath(word: string | undefined): boolean {
+  return word !== undefined && word.endsWith('/kimi') && /^(?:\/|~\/|\$HOME\/|\$\{HOME\}\/|\.\/)/.test(word);
+}
+
 function invokesKimiStatement(words: string[]): boolean {
   const isKimi = (word: string) => word === 'kimi' || word.endsWith('/kimi');
   for (let index = 0; index < words.length;) {
     const word = words[index++]!;
     if (shellKeywords.has(word) || /^[A-Za-z_]\w*=/.test(word)) continue;
+    if (word === 'function' && words[index + 1] === '{') {
+      index++;
+      continue;
+    }
     if (isKimi(word)) return true;
 
     const name = word.slice(word.lastIndexOf('/') + 1);
     const shell = shellCommands.has(name);
     const optionsWithValues = shell ? { short: 'oO' } : wrapperOptionsWithValues.get(name);
     const lookup = lookupCommands.has(name);
-    if (!optionsWithValues && !lookup) return false;
+    if (!optionsWithValues && !lookup) break;
 
     let commandLookup = false;
     while (index < words.length && words[index]!.startsWith('-')) {
       const option = words[index++]!;
       if (option === '--') break;
       const short = !option.startsWith('--');
-      if (shell && short && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(option)) return invokesKimi(words[index] ?? '');
-      if (name === 'command' && short && /[vV]/.test(option)) commandLookup = true;
-      if (short) {
-        const valueAt = Array.from(option.slice(1)).findIndex(flag => optionsWithValues?.short?.includes(flag));
-        if (valueAt === option.length - 2 && valueAt >= 0) index++;
-      } else if (optionsWithValues?.long?.includes(option.slice(2))) {
-        index++;
+      if (shell && short && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(option)) {
+        return invokesKimi(words[index] ?? '') || words.slice(index + 1).some(isAnchoredKimiPath);
       }
+      if (name === 'command' && short && /[vV]/.test(option)) commandLookup = true;
+      let takesValue: boolean;
+      if (name === 'arch') {
+        takesValue = ['-arch', '-d', '-e'].includes(option);
+      } else if (short) {
+        const valueAt = Array.from(option.slice(1)).findIndex(flag => optionsWithValues?.short?.includes(flag));
+        takesValue = valueAt === option.length - 2 && valueAt >= 0;
+      } else {
+        takesValue = optionsWithValues?.long?.includes(option.slice(2)) ?? false;
+      }
+      if (takesValue && isAnchoredKimiPath(words[index++])) return true;
     }
-    if (lookup || commandLookup) return words.slice(index).some(isKimi);
-    if (shell) return false;
-    if (name === 'timeout') index++;
+    if (lookup || commandLookup) {
+      if (words.slice(index).some(isKimi)) return true;
+      break;
+    }
+    if (shell) break;
+    if (name === 'eval') return invokesKimi(words.slice(index).join(' '));
+    if ((name === 'timeout' || name === 'gtimeout') && isAnchoredKimiPath(words[index++])) return true;
   }
-  return false;
+  return words.some(isAnchoredKimiPath);
 }
 
 function invokesKimi(command: string): boolean {
