@@ -403,6 +403,26 @@ describe('headless recipes', () => {
     expect(prompts[0]).toContain('$pstack:architect');
   });
 
+  test('passes the prepared recipe completion target to the T3 app recorder', async () => {
+    const { root, installation } = await candidate('codex');
+    installation.location = join(import.meta.dir, '../../../../plugins/pstack');
+    const reached = new Error('T3 case reached');
+    const { app, cases } = appStub('', undefined, async () => { throw reached; });
+    const { record } = stub(lines([
+      { type: 'item.completed', item: { type: 'command_execution', id: 'runner', command: 'pstack-runner', exit_code: 0 } },
+    ]), async dir => {
+      const outputPath = join(dir, 'lane-1.output.md');
+      await writeFile(outputPath, 'PONG\n');
+      await writeFile(join(dir, 'lane-1.receipt.json'), JSON.stringify({
+        status: 'complete', parent: 'codex', provider: 'grok', model: 'grok-4.7', effort: 'high',
+        mode: 'read-only', startedAt: new Date().toISOString(), outputPath,
+      }));
+    });
+    const driver = new MacDriver(command, record, ['grok:grok-4.7@high', 'claude:fable@high'], app);
+    await expect(driver.exercise(selected(root, installation, ['runner']))).rejects.toThrow(reached);
+    expect(cases.map(c => c.completionTarget)).toEqual([{ providerInstanceId: app.runnerRoute.providerInstanceId, modelSelector: 'fable' }]);
+  });
+
   test('default skill recipe records machine-checked assertions from a candidate load and a fixture file', async () => {
     const { root, installation } = await candidate('claude');
     const { app, cases } = appStub(claudeStream({ command: 'pstack:architect' }), writeResult);

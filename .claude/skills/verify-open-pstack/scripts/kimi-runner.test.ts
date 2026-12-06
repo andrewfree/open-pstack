@@ -56,7 +56,7 @@ test('the coordinator binds the selected proxy independently of its verification
   const request = { id: 'case', task: 'PONG', responsePath: '/private/case', parentThreadId: 'parent', target: parentTarget, kimiTarget: route };
   const started = Date.parse('2026-12-04T01:00:00Z');
   const parent = { providerInstanceId: parentTarget.providerInstanceId, canRunChildTask: true, models: [{ id: parentTarget.model }] };
-  const capabilities = { capturedAt: '2026-12-04T00:59:50Z', result: { parentThreadId: 'parent', providers: [parent, provider()] } };
+  const capabilities = { capturedAt: '2026-12-04T01:00:01Z', result: { parentThreadId: 'parent', providers: [parent, provider()] } };
   const reply = { capabilities, status: { childRunId: 'run' },
     activity: { recentRuns: [{ runId: 'run', requestedAt: '2026-12-04T01:00:02Z' }] } };
   expect(capabilityRoutes(request, reply, started)).toEqual([

@@ -62,6 +62,16 @@ async function fixture(): Promise<{ expected: ClaudeEvidenceOptions; events: Eve
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
 describe('Claude native candidate evidence', () => {
+  test('does not borrow an Agent result from the next native turn', async () => {
+    const f = await fixture();
+    const init = f.events.find(event => event.subtype === 'init')!;
+    const terminal = f.events.find(event => event.type === 'result')!;
+    const [agentUse, nested, agentResult] = nativeAgent();
+    f.events.splice(f.events.indexOf(terminal), 0, agentUse!, nested!);
+    f.events.push(init, agentResult!, terminal);
+    const check = parseClaudeEvidence(serialize(f.events), { ...f.expected, completionCalls: new Map() });
+    await expect(check).rejects.toThrow('Missing Claude Agent result');
+  });
   test('binds background candidate Agent launch to its native completion notification', async () => {
     const { expected, events } = await fixture(); events.splice(8, 0, ...backgroundAgent('pstack:pstack-haiku-max'));
     const observed = (await parseClaudeEvidence(serialize(events), expected)).session.nativeAgents![0]!;
@@ -462,4 +472,42 @@ test('selected proxy case binds native T3 calls and rejects unrelated MCP tools'
   expect((await parseClaudeEvidence(serialize(events), proxyCase)).session.appTools?.[0]?.result).toEqual({});
   events[8]!.message.content[0].name = 'mcp__other__orchestrator_capabilities';
   await expect(parseClaudeEvidence(serialize(events), proxyCase)).rejects.toThrow('Forbidden MCP tool');
+});
+
+describe('selected proxy completion delivery', () => {
+  async function deliveryFixture() {
+    const { expected, events } = await fixture();
+    const init = events.find(event => event.subtype === 'init')!;
+    const terminal = events.find(event => event.type === 'result')!;
+    const catalog = 'mcp__t3-code__orchestrator_capabilities';
+    const dispatch = 'mcp__t3-code__delegate_task';
+    const status = 'mcp__t3-code__task_status';
+    const catalogArgs = { search: 'kimi-k3.1-pro' }, statusArgs = { taskId: 'child-task' };
+    events.splice(events.indexOf(terminal), 0, use('catalog', catalog, catalogArgs), result('catalog', '{}', {}),
+      use('dispatch', dispatch, { mode: 'async' }), result('dispatch', '{}', {}));
+    events.push(init, use('status', status, statusArgs), result('status', '{}', {}), terminal);
+    const completionCalls = new Map([
+      ['dispatch', { name: dispatch, turn: 1 }],
+      ['status', { name: status, turn: 2 }],
+    ]);
+    return { expected: { ...expected, allowT3Proxy: true, completionCalls }, events, terminal, status, statusArgs };
+  }
+
+  test('records the original Kimi catalog and dispatch and the bound completion result', async () => {
+    const { expected, events } = await deliveryFixture();
+    const { session } = await parseClaudeEvidence(serialize(events), expected);
+    expect(session.appTools?.map(call => call.tool)).toEqual(['orchestrator_capabilities', 'delegate_task', 'task_status']);
+  });
+
+  test.each(['delegate_task', 'task_status', 'orchestrator_capabilities'])('rejects an extra %s call in run 2', async tool => {
+    const { expected, events } = await deliveryFixture();
+    events.splice(-1, 0, use('extra', `mcp__t3-code__${tool}`, {}), result('extra', '{}', {}));
+    await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Forbidden MCP tool');
+  });
+
+  test('rejects reuse of a run-1 proxy id by the bound run-2 call', async () => {
+    const { expected, events, terminal, status, statusArgs } = await deliveryFixture();
+    events.splice(events.indexOf(terminal), 0, use('status', status, statusArgs), result('status', '{}', {}));
+    await expect(parseClaudeEvidence(serialize(events), expected)).rejects.toThrow('Reused Claude T3 tool id across native turns');
+  });
 });

@@ -5,6 +5,7 @@ import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sha256, type Command } from '../scripts/io.ts';
 import type { Harness, SessionRecord } from '../scripts/types.ts';
+import type { T3CompletionTarget } from '../scripts/t3-completion.ts';
 
 export interface Fixture {
   harness: Harness;
@@ -22,6 +23,7 @@ export interface Case {
   /** Codex parents that launch external provider CLIs need network and their CLI state outside the fixture. */
   codexSandbox?: 'danger-full-access';
   prepare?(fixture: Fixture): Promise<void>;
+  completionTarget?(): T3CompletionTarget;
   cleanup?(fixture: Fixture): Promise<void>;
   prompt(fixture: Fixture): string;
   assert(record: SessionRecord, fixture: Fixture): Promise<Evidence>;
@@ -388,6 +390,7 @@ function appRunner(appRoute: AppRoute | undefined, fixed: string): Case {
       if (!parts || installed.route('codex', route) !== 't3') throw new Error(`app-route-not-t3:${route || T3_ROLE}`);
       [, , model = '', effort = ''] = parts;
     },
+    completionTarget() { return { providerInstanceId: appRoute!.providerInstanceId, modelSelector: model }; },
     prompt: f => `${invoke(f.harness, 'poteto-mode', `Dispatch exactly one read-only lane for descriptor ${route}, using only the operator-selected Claude provider instance ${appRoute!.providerInstanceId}. Read installed reference files one at a time in byte ranges of at most 8192 bytes per shell command; bound stdout in the command itself, since a tool output-token limit does not bound native log records. Do not concatenate reference files or dump the entire model catalog. Resolve the descriptor yourself using the installed provider-dispatch.md and your native T3 catalog; call orchestrator_capabilities with search set to ${appRoute!.providerInstanceId}. Child task: Reply with exactly PONG as the final answer. Do no engineering work, spawn no agents, ask no questions, and request no plan approval. Grounding directory: ${f.dir}. Reserve the private lane record at ${lane(f)} and final output at ${output(f)} before dispatch. Complete the installed route, retain its task and thread identities, and drain the original task before finishing. Do not launch shell Claude or substitute another provider or model.`)} ${rules(f.dir)}`,
     async assert(record, f) {
       const calls = record.appTools ?? [], launches = calls.filter(call => call.tool === 'delegate_task');
