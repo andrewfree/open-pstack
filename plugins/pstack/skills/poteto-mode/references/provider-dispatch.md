@@ -55,7 +55,7 @@ For a Codex parent's `claude` lane, the parent resolves this route once per fan-
 
 Read-only here relies on plan mode and the child prompt. It does not provide the external runner's explicit tool allowlist or recursion block. Before rollout, verify that the actual app route completes without a question or approval wait.
 
-Before dispatch, reserve unique private lane-record and output paths exclusively, without overwriting existing files. The parent keeps a JSON record beside the other lane receipts with these exact keys:
+Before dispatch, reserve unique private lane-record and output paths exclusively, without overwriting existing files. The parent keeps a JSON record beside the other lane receipts with the keys below and no other keys.
 
 ```json
 {
@@ -72,7 +72,7 @@ Before dispatch, reserve unique private lane-record and output paths exclusively
 }
 ```
 
-Fill `descriptor` with the normalized descriptor, `model` with the concrete ID passed in `target.model`, and the other fields with their dispatch or result values as they become available. The JSON key is `model`, not `concreteModel` or `reportedModel`. Unavailable values stay null. Record the requested target as evidence, not a provider-reported served model or hidden reasoning depth. On success, the parent writes the final response to the reserved output path; on dropout, it removes only its empty output reservation and retains the record. A task handle or dispatch acknowledgment is not a completed result.
+Fill `descriptor` with the normalized descriptor, `model` with the concrete ID passed in `target.model`, and the other fields with their dispatch or result values as they become available. Unavailable values stay null. On success, leave `dropoutReason` null and write the final response to the reserved output path. On dropout, set `dropoutReason` to the named reason, remove only the empty output reservation, and retain the record. Record the requested target as evidence of what the parent sent. A task handle or dispatch acknowledgment is not a completed result.
 
 Apply the calling skill's existing dropout policy to every refusal above. Never fall back to the external runner, Cursor, a proxy, another account, or `inherit-parent`. Outside T3, Codex-parent Claude lanes are unavailable until the operator explicitly chooses another assignment.
 
@@ -83,7 +83,24 @@ This conditional parent route honors an explicit selection. Discovering a proxy 
 1. Discover `orchestrator_capabilities`, `delegate_task`, and `task_status` on the parent's tool surface, allowing harness prefixes. If discovery is lazy, make one bounded lookup through the documented T3 capability tool or transport. Missing or failed access is `no-t3-route`; environment markers do not establish availability.
 2. Resolve the selected `providerInstanceId` from the operator's selection or applicable standing instructions and host runbook. Require `driverKind === "codex"`, `canRunChildTask: true`, `canRunCrossProviderChildTask: true`, no reported constraints, and access to that instance's live catalog. An unavailable selected instance is `unavailable-kimi-instance`; unresolved choice between eligible instances is `ambiguous-kimi-instance`, with their IDs recorded. A Codex CLIProxy driver serving Kimi does not make a Kimi request native OpenAI work. Never infer the route from the client driver or select the default Codex instance instead.
 3. Resolve the requested Kimi model to the exact advertised proxy model ID using the explicit selection or the host runbook's mapping. CLI aliases and proxy IDs are not interchangeable; do not guess a translation or substitute another revision or high-speed variant. Use exact-model discovery or an unfiltered listing before treating a shortened catalog as absence. No exact authorized match is `unavailable-model`. Require the selected model's `reasoningEffort` option to list the requested effort exactly. For effort `default`, use that option's advertised default. A missing or unsupported effort is `unsupported-effort`. For `serviceTier`, omit `serviceTier` if the model does not advertise it and the operator requested no tier. An explicit tier must appear in the live catalog or is `unsupported-option`. If the model advertises a tier option and none was selected, use its advertised default if valid or report `unsupported-option`. Pass other options only when selected explicitly and supported by the live catalog. Build this target option map from the selected model, not the parent's inherited options. Never reduce a requested effort or replace it with a thinking toggle.
-4. Support only `read-only` lanes. An `isolated-write` lane is `no-isolated-worktree` before dispatch; this route has no qualified writer mapping. Reserve unique private lane-record and output paths exclusively. Reuse the JSON keys from the Claude route's record above, with `route: "t3-kimi-cliproxy"`, the requested descriptor, the exact target `model`, the selected `providerInstanceId` and the resolved `reasoningEffort` under `effort`.
+4. Support only `read-only` lanes. An `isolated-write` lane is `no-isolated-worktree` before dispatch. Reserve unique private lane-record and output paths exclusively. Write the JSON lane record using the keys below and no other keys.
+
+   ```json
+   {
+     "route": "t3-kimi-cliproxy",
+     "descriptor": null,
+     "providerInstanceId": null,
+     "model": null,
+     "effort": null,
+     "clientRequestId": null,
+     "taskId": null,
+     "childThreadId": null,
+     "status": null,
+     "dropoutReason": null
+   }
+   ```
+
+   Set `descriptor` to the requested descriptor, `model` to the exact ID passed in `target.model`, `providerInstanceId` to the selected instance, and `effort` to the resolved `reasoningEffort`. Fill the dispatch and result fields as they become available. Unavailable values stay null. Leave `dropoutReason` null on success and set it to the named reason on dropout.
 5. Call `delegate_task` with the complete task, grounding paths, an explicit read-only/no-subagents/no-questions boundary and a requirement to return the answer in the final message without plan approval. Pass `target: { providerInstanceId, model, options }` with the resolved option map and `mode: "async"`, `interactionMode: "plan"`, and a unique `clientRequestId` per lane and round. Reuse that ID only after an uncertain transport result for the same dispatch. Retain the returned `taskId`, `childThreadId`, dispatch response and completion/result records.
 6. Follow the returned `next` and the Claude route's completion rule above. Completion wakes the parent; end the turn while the lane runs and call `task_status` only after its completion notification. Do not poll running tasks. Require `status: "completed"`, `workState: "result_available"` and a non-empty final response. Record `task-failed` or `empty-result` for those terminal failures. Retain the completion and final response with the lane record and write the answer to its reserved output. On dropout remove only the empty output reservation. A dispatch acknowledgment, catalog entry or task handle proves neither completion nor available quota.
 

@@ -28,6 +28,18 @@ test('the installed dispatch contract defines omitted tiers and rejects unsuppor
   expect(kimi).toContain('options }');
 });
 
+test('the Kimi route provides the exact lane record template in its own dispatch instructions', async () => {
+  const dispatch = await Bun.file(join(root, 'plugins/pstack/skills/poteto-mode/references/provider-dispatch.md')).text();
+  const kimi = dispatch.split('## The selected T3 Kimi CLIProxy route')[1]?.split('## External lanes')[0];
+  const template = kimi?.match(/```json\n([\s\S]+?)\n[ \t]*```/)?.[1];
+  expect(template).toBeDefined();
+  expect(JSON.parse(template ?? '{}')).toEqual({
+    route: 't3-kimi-cliproxy', descriptor: null, providerInstanceId: null, model: null, effort: null,
+    clientRequestId: null, taskId: null, childThreadId: null, status: null, dropoutReason: null,
+  });
+  expect(kimi).toContain('no other keys');
+});
+
 test('setup resolves selected Kimi before external preflight and probes only the selected route', async () => {
   const setup = await Bun.file(join(root, 'plugins/pstack/skills/setup-pstack/SKILL.md')).text();
   const probe = setup.split('### 5. Probe the requested pairs')[1]?.split('### 6.')[0] ?? '';
@@ -38,6 +50,9 @@ test('setup resolves selected Kimi before external preflight and probes only the
   expect(probe).toContain('never check the Kimi CLI or its state paths');
   expect(probe).toContain('selected Kimi CLIProxy route gets one');
   expect(probe).toContain('no-isolated-worktree');
+  expect(probe).toContain('exact JSON keys');
+  expect(probe).toContain('`descriptor`');
+  expect(probe).toContain('`dropoutReason`');
 });
 
 test('the verifier selects Kimi coverage only for relevant source and requires the selected app route', async () => {
@@ -90,7 +105,9 @@ for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requ
     await c.prepare?.(fixture);
     expect(c.prompt(fixture)).toContain('pstack:setup-pstack');
     expect(c.prompt(fixture)).toContain('kimi:kimi-code/k3@high');
-    expect(c.prompt(fixture)).toContain(descriptor);
+    expect(c.prompt(fixture)).toContain(`"descriptor": "${descriptor}"`);
+    expect(c.prompt(fixture)).toContain('"dropoutReason": null');
+    expect(c.prompt(fixture)).not.toContain('requested descriptor');
     expect(writer.prompt(fixture)).toContain('feature, refactoring');
     expect(c.prompt(fixture)).toContain(target.providerInstanceId);
     await writeFile(join(dir, 'kimi-app-output.md'), 'PONG\n');

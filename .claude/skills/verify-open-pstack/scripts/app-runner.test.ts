@@ -41,6 +41,8 @@ test('the Codex parent resolves its own T3 route and proves catalog, async plan 
   expect((await c.assert(r, f)).assertions).toContain('concrete-family-revision');
   expect(c.completionTarget?.()).toEqual({ providerInstanceId: target.providerInstanceId, modelSelector: 'opus' });
   expect(c.prompt(f)).toContain('claude:opus@max'); expect(c.prompt(f)).toContain(target.providerInstanceId);
+  expect(c.prompt(f)).toContain('"descriptor": "claude:opus@max"');
+  expect(c.prompt(f)).toContain('"dropoutReason": null');
   expect(c.prompt(f)).toContain(`search set to ${target.providerInstanceId}`); expect(c.prompt(f)).not.toContain(target.model);
 });
 for (const [label, change] of [
