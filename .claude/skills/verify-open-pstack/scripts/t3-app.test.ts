@@ -484,6 +484,11 @@ test.each([
   ['message between turns', 'outside native session boundaries'],
   ['errored dispatch', 'no successful native delegate_task'],
   ['second dispatch in run 1', 'no successful native delegate_task'],
+  ['replayed dispatch result', 'no successful native delegate_task'],
+  ['sidechain dispatch result', 'no successful native delegate_task'],
+  ['duplicate dispatch result', 'no successful native delegate_task'],
+  ['replayed status result', 'no successful native task_status'],
+  ['sidechain status result', 'no successful native task_status'],
   ['dispatch in run 2', 'no successful native delegate_task'],
   ['status in run 1', 'no successful native task_status'],
   ['early dispatch result', 'no successful native delegate_task'],
@@ -506,10 +511,11 @@ test.each([
     const [hookStarted, hookResponse, init, terminal] = candidateSession(c.pluginRoot, p.target.model);
     const use = (id: string, name: string, input: object, at: string, origin: object = {}) =>
       incoming({ type: 'assistant', parent_tool_use_id: null, ...origin, message: { content: [{ type: 'tool_use', id, name, input }] } }, at);
-    const tool = (id: string, name: string, input: object, result: object | string, at: string, error = false) =>
-      use(id, name, input, at)
-      + incoming({ type: 'user', parent_tool_use_id: null, ...(name === 'Bash' ? { tool_use_result: { interrupted: false } } : {}), message: { content: [{ type: 'tool_result', tool_use_id: id,
+    const toolResult = (id: string, name: string, result: object | string, at: string, error = false, origin: object = {}) =>
+      incoming({ type: 'user', parent_tool_use_id: null, ...origin, ...(name === 'Bash' ? { tool_use_result: { interrupted: false } } : {}), message: { content: [{ type: 'tool_result', tool_use_id: id,
         content: typeof result === 'string' ? result : JSON.stringify(result), is_error: error }] } }, at);
+    const tool = (id: string, name: string, input: object, result: object | string, at: string, error = false) =>
+      use(id, name, input, at) + toolResult(id, name, result, at, error);
     const nested = { ...nestedLane, childThreadId: 'nested-thread', childRunId: 'nested-run', taskId: delivery.taskId };
     const status = { ...nested, status: 'completed', workState: 'result_available', latestTerminalRunId: nested.childRunId,
       latestTerminalStatus: 'completed', hasPendingChildRuns: false, hasPendingQuestion: false, pendingApproval: null,
@@ -521,9 +527,15 @@ test.each([
     const first = '2026-10-14T00:00:01.500Z', second = '2026-10-14T00:00:03.500Z';
     const dispatchName = 'mcp__t3-code__delegate_task', statusName = 'mcp__t3-code__task_status';
     const dispatchInput = { target: nestedLane, mode: 'async', title: delivery.title };
-    const dispatch = (at: string) => tool('delegate', dispatchName, dispatchInput, nested, at, shape === 'errored dispatch');
-    const statusCall = (at: string) => tool(shape === 'shared tool id' ? 'delegate' : 'status', statusName, { taskId: delivery.taskId },
-      shape === 'non-JSON status' ? 'Task already delivered' : observedStatus, at);
+    const resultOrigin = (call: 'dispatch' | 'status') => shape === `replayed ${call} result` ? { isReplay: true }
+      : shape === `sidechain ${call} result` ? { parent_tool_use_id: 'agent' } : {};
+    const dispatch = (at: string) => use('delegate', dispatchName, dispatchInput, at)
+      + toolResult('delegate', dispatchName, nested, at, shape === 'errored dispatch', resultOrigin('dispatch'));
+    const statusCall = (at: string) => {
+      const id = shape === 'shared tool id' ? 'delegate' : 'status';
+      return use(id, statusName, { taskId: delivery.taskId }, at)
+        + toolResult(id, statusName, shape === 'non-JSON status' ? 'Task already delivered' : observedStatus, at, false, resultOrigin('status'));
+    };
     const betweenTurns = shape === 'message between turns' ? incoming({ type: 'assistant', message: { content: [] } }, second) : '';
     const nextInit = shape === 'changed init' ? { ...init!, model: 'foreign' }
       : shape === 'second init cwd' ? { ...init!, cwd: '/different' } : init!;
@@ -537,6 +549,7 @@ test.each([
       + [hookStarted!, hookResponse!, init!].map(event => incoming(event, first)).join('')
       + tool('before', 'Bash', { command: 'pwd' }, 'ok', first)
       + firstDispatch
+      + (shape === 'duplicate dispatch result' ? toolResult('delegate', dispatchName, nested, first) : '')
       + (shape === 'second dispatch in run 1' ? tool('other-delegate', dispatchName, dispatchInput, nested, first) : '')
       + (shape === 'status in run 1' ? statusCall(first) : '')
       + (shape === 'overlapping turns' ? '' : incoming(terminal!, first))
@@ -564,12 +577,14 @@ test.each([
   ['resolved revision', 'claude-opus-5-6', 'claude-opus-5-6', ''],
   ['older dispatch', 'claude-opus-5-5', 'claude-opus-5-5', 'dispatch target route'],
   ['weaker executed revision', 'claude-opus-5-6', 'claude-opus-5-5', 'executed model'],
-])('Codex delivery uses the recipe model from the live catalog (%s)', async (_, dispatch, executedModel, error) => {
+  ['runner baseline without a designated child', 'opus', 'opus', 'case did not designate a delegated child'],
+])('Codex delivery requires a designated child on the recipe model (%s)', async (shape, dispatch, executedModel, error) => {
   const a = await preparedApp('codex');
-  const completionTarget = { providerInstanceId: a.app.runnerRoute.providerInstanceId, modelSelector: 'opus' };
+  const { providerInstanceId } = a.app.runnerRoute;
+  const completionTarget = shape === 'runner baseline without a designated child' ? undefined : { providerInstanceId, modelSelector: 'opus' };
   const work = a.app.record({ ...a.c, completionTarget }).then(value => ({ value }), (failure: Error) => ({ error: failure.message }));
   const p = await pending(a.root);
-  expect(p.completionTarget).toEqual(completionTarget);
+  if (completionTarget) expect(p.completionTarget).toEqual(completionTarget);
   await spawnLauncher(a, 'claude');
   await spawnLauncher(a, 'codex');
   const r = deliveryReply(p.target);
@@ -580,14 +595,15 @@ test.each([
   await save(p.responsePath, { ...r, requestId: p.id, capabilities: { capturedAt: '2026-10-14T00:00:00.500Z', result: {
     parentThreadId: 'parent', providers: [
       { providerInstanceId: p.target.providerInstanceId, canRunChildTask: true, models: [{ id: p.target.model }] },
-      { providerInstanceId: completionTarget.providerInstanceId, canRunChildTask: true, models: [
+      { providerInstanceId, canRunChildTask: true, models: [
         { id: a.app.runnerRoute.model, options: effort }, { id: 'claude-opus-5-5', options: effort }, { id: 'claude-opus-5-6', options: effort },
       ] },
     ],
   } } });
   if (error) expect(await work).toMatchObject({ error: expect.stringContaining(error) });
   else expect(await work).toMatchObject({ value: { record: { appTools: [expect.objectContaining({ tool: 'delegate_task' }), expect.objectContaining({ tool: 'task_status' })] } } });
-  await a.app.cleanup();
+  if (completionTarget) await a.app.cleanup();
+  else await expect(a.app.cleanup()).rejects.toThrow('no validated terminal receipt');
 });
 
 test('sequential cases arm candidate launchers and restore pass-through without editing T3 settings', async () => {

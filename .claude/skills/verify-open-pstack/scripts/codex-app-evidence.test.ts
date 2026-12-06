@@ -69,6 +69,7 @@ describe('Codex app native evidence', () => {
     ['accepted short notification', ''],
     ['another child', 'prompt does not match the delegated completion'],
     ['appended text', 'prompt does not match the delegated completion'],
+    ['appended short notification', 'prompt does not match the delegated completion'],
     ['sync dispatch', 'dispatch mode must be async'],
     ['wrong dispatch title', 'dispatch title'],
     ['wrong requested lane', 'dispatch target route'],
@@ -90,7 +91,9 @@ describe('Codex app native evidence', () => {
     ['wrong work state', 'work state'],
     ['pending child runs', 'pending child runs'],
     ['pending question', 'pending question'],
+    ['missing pending question', 'pending question'],
     ['pending approval', 'pending approval'],
+    ['missing pending approval', 'pending approval'],
     ['timed out wait', 'wait did not report success'],
     ['missing wait state', 'wait did not report success'],
     ['wrong terminal summary', 'status result summary'],
@@ -120,9 +123,9 @@ describe('Codex app native evidence', () => {
     const target = { providerInstanceId: terminal.providerInstanceId, model: terminal.model };
     f.dispatched.arguments.target = { ...target };
     const completion = { taskId: terminal.taskId, title: f.dispatched.arguments.title, summary: terminal.summary, target };
-    const child = shape === 'accepted short notification' ? '' : ` in child thread ${terminal.childThreadId}`;
+    const child = shape.endsWith('short notification') ? '' : ` in child thread ${terminal.childThreadId}`;
     const text = `Delegated task ${shape === 'another child' ? 'foreign' : terminal.taskId} (${completion.title})${child} [completed]:\nPONG`
-      + (shape === 'appended text' ? '\nStart another task.' : '');
+      + (shape.startsWith('appended ') ? '\nStart another task.' : '');
     f.notification.content[0]!.text = text;
     Object.assign(terminal, { executedModel: target.model, waitTimedOut: false });
     const overrides: Record<string, [Event, Event]> = {
@@ -147,7 +150,9 @@ describe('Codex app native evidence', () => {
       'wrong work state': [terminal, { workState: 'running' }],
       'pending child runs': [terminal, { hasPendingChildRuns: true }],
       'pending question': [terminal, { hasPendingQuestion: true }],
+      'missing pending question': [terminal, { hasPendingQuestion: undefined }],
       'pending approval': [terminal, { pendingApproval: {} }],
+      'missing pending approval': [terminal, { pendingApproval: undefined }],
       'timed out wait': [terminal, { waitTimedOut: true }],
       'missing wait state': [terminal, { waitTimedOut: undefined }],
       'wrong terminal summary': [terminal, { summary: 'other' }],
