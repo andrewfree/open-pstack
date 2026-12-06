@@ -249,6 +249,34 @@ describe('Codex app native evidence', () => {
     const f = await fixture(); f.events.splice(7, 0, mcpStatus('ready'));
     expect((await parseCodexAppEvidence(serialize(f.events), f.expected)).sessionId).toBe(sessionId);
   });
+  test.each([
+    ['bound', ''],
+    ['unrelated server', 'MCP inventory'],
+    ['no thread/start', 'T3 MCP startup request'],
+    ['different RPC id', 'T3 MCP startup request'],
+    ['different native thread', 'T3 MCP startup request'],
+    ['wrong registration', 'T3 MCP startup request'],
+    ['configured direct server absent', 'MCP startup inventory'],
+    ['direct never ready', 'MCP startup inventory'],
+    ['direct ready before its own start', 'MCP inventory is out of order'],
+  ])('checks the two T3 servers and direct dispatch (%s)', async (shape, error) => {
+    const f = await asyncFixture();
+    const turn = f.events.findIndex(event => event.method === 'turn/started');
+    const directStarting = mcpStatus('starting', 't3-code-direct'), directReady = mcpStatus('ready', 't3-code-direct');
+    if (shape !== 'configured direct server absent') {
+      f.events.splice(turn, 0, ...(shape === 'direct ready before its own start' ? [directReady, directStarting]
+        : shape === 'direct never ready' ? [directStarting] : [directStarting, directReady]));
+    }
+    if (shape === 'unrelated server') f.events.splice(turn, 0, mcpStatus('starting', 'codex_apps'), mcpStatus('ready', 'codex_apps'));
+    if (shape !== 'no thread/start') f.events.unshift({ id: 2, method: 'thread/start', params: { t3DirectMcp: shape !== 'wrong registration' } });
+    if (shape !== 'no thread/start') f.events.splice(2, 0, {
+      id: shape === 'different RPC id' ? 3 : 2, result: { thread: { id: shape === 'different native thread' ? 'foreign' : sessionId } },
+    });
+    if (shape !== 'configured direct server absent') f.dispatched.server = 't3-code-direct';
+    const result = parseCodexAppEvidence(serialize(f.events), f.expected);
+    if (error) await expect(result).rejects.toThrow(error);
+    else expect((await result).toolCalls.map(call => call.tool)).toEqual(['delegate_task', 'task_status']);
+  });
   test.each(['starting', 'ready', 'failed'])('rejects another MCP server with startup status %s', async status => {
     const f = await fixture(); f.events.splice(3, 0, mcpStatus(status, 'codex_apps'));
     await expect(parseCodexAppEvidence(serialize(f.events), f.expected)).rejects.toThrow('MCP inventory');

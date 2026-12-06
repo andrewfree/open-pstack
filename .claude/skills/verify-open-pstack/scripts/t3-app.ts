@@ -5,7 +5,7 @@ import { isAbsolute, join, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { interruption, save } from './io.ts';
 import { parseClaudeEvidence, type ClaudeEvidenceOptions } from './claude-evidence.ts';
-import { parseCodexAppEvidence } from './codex-app-evidence.ts';
+import { isCodexT3McpServer, parseCodexAppEvidence } from './codex-app-evidence.ts';
 import { parseSession } from './harness.ts';
 import { removeCodexHome } from './isolation.ts';
 import { matchesT3Prompt } from './t3-prompt.ts';
@@ -218,6 +218,15 @@ export function capabilityRoutes(request: AppRequest, reply: JsonObject, started
   return routes;
 }
 
+function t3DirectMcpRegistration(config: unknown): boolean {
+  const entries = evidenceObject(config);
+  const base = evidenceObject(entries?.['mcp_servers.t3-code']), direct = evidenceObject(entries?.['mcp_servers.t3-code-direct']);
+  const directTools = ['t3_thread_wait', 'delegate_task'];
+  return typeof base?.url === 'string' && /^http:\/\/[^/?#@]+\/mcp$/.test(base.url) && base.url === direct?.url
+    && Bun.deepEquals(base.disabled_tools, directTools) && Bun.deepEquals(direct.enabled_tools, directTools)
+    && Bun.deepEquals(direct.omit_tools_from, ['code_mode', 'deferred']);
+}
+
 /** Read app-written records by full provider session identity; log filenames can collide after truncation. */
 export async function nativeMessages(logs: string, identity: { threadId: string; providerId: string }, started: number, harness: 'claude' | 'codex' = 'claude', retain?: { native: string; raw: string }): Promise<{ native: string; raw: string; launches: JsonObject[]; prompts: JsonObject[] }> {
   const instancePrefix = `provider-session:provider-instance:${identity.providerId}:`;
@@ -251,15 +260,22 @@ export async function nativeMessages(logs: string, identity: { threadId: string;
         ? incoming ? payload?.type === 'system' && payload?.subtype === 'init' : ['query.open', 'prompt.offer'].includes(payload?.type)
         : incoming ? ['thread/started', 'turn/started'].includes(payload?.method) : ['thread/start', 'thread/resume', 'turn/start'].includes(payload?.method);
       if (thread && opens) threads.add(thread);
-      if (!incoming && !(harness === 'claude' && ['query.open', 'prompt.offer'].includes(payload?.type))) continue;
+      const codexStart = !incoming && harness === 'codex' && payload?.method === 'thread/start';
+      if (!incoming && !codexStart && !(harness === 'claude' && ['query.open', 'prompt.offer'].includes(payload?.type))) continue;
       const selected = harness === 'claude' ? record.providerSessionId.startsWith(prefix) : record.providerSessionId === prefix;
-      records.push({ at: match[1]!, raw: line, message: payload, incoming, selected, thread });
+      if (codexStart) {
+        const message = { id: payload.id, method: 'thread/start',
+          params: { t3DirectMcp: record.truncated !== true && t3DirectMcpRegistration(payload.params?.config) } };
+        const raw = `[${match[1]!}] NTIVE: ${JSON.stringify({ provider: record.provider, protocol: record.protocol,
+          providerSessionId: record.providerSessionId, event: { direction: 'outgoing', stage: 'decoded', payload: message } })}`;
+        records.push({ at: match[1]!, raw, message, incoming, selected, thread });
+      } else records.push({ at: match[1]!, raw: line, message: payload, incoming, selected, thread });
     }
   }
   records.sort((a, b) => a.at.localeCompare(b.at));
   const caseThread = harness === 'codex' && threads.size === 1 ? [...threads][0] : undefined;
   const selected = records.filter(r => r.selected && !(caseThread && r.thread && r.thread !== caseThread));
-  const native = selected.filter(r => r.incoming).map(r => JSON.stringify(r.message)).join('\n') + '\n';
+  const native = selected.filter(r => r.incoming || r.message.method === 'thread/start').map(r => JSON.stringify(r.message)).join('\n') + '\n';
   const raw = [...records.map(r => r.raw), ...malformed, ...truncated].join('\n') + '\n';
   if (retain) {
     await writeFile(retain.raw, raw, { flag: 'wx', mode: 0o600 });
@@ -267,7 +283,7 @@ export async function nativeMessages(logs: string, identity: { threadId: string;
   }
   if (malformed.length) throw new Error('T3 native evidence contains malformed matching records');
   if (truncated.length) throw new Error(`T3 truncated ${truncated.length} native Claude record(s) for this verification instance during the case; required evidence is incomplete`);
-  if (!selected.length) throw new Error('T3 native evidence unavailable for this child; summaries cannot replace it');
+  if (!selected.some(r => r.incoming)) throw new Error('T3 native evidence unavailable for this child; summaries cannot replace it');
   if (records.some(r => !Number.isFinite(Date.parse(r.at)))) throw new Error('Native T3 evidence timestamp is invalid');
   if (threads.size > 1) throw new Error('T3 verification provider has native evidence from extra thread identities during this case');
   return { native, raw, launches: selected.filter(r => !r.incoming && r.message.type === 'query.open').map(r => r.message),
@@ -500,7 +516,7 @@ export class T3App {
 
   private async claudeChild(native: string, routes: AppRouteEvidence[], c: AppCase, parentThreadId: string): Promise<string[]> {
     const calls = native.trim().split('\n').map(line => JSON.parse(line))
-      .filter(e => e.method === 'item/completed' && e.params?.item?.type === 'mcpToolCall' && e.params.item.server === 't3-code' && e.params.item.tool === 'delegate_task')
+      .filter(e => e.method === 'item/completed' && e.params?.item?.type === 'mcpToolCall' && isCodexT3McpServer(e.params.item.server) && e.params.item.tool === 'delegate_task')
       .map(e => e.params.item);
     const call = calls[0], child = call?.result?.structuredContent;
     if (calls.length !== 1 || !child?.childThreadId || child.providerInstanceId !== this.config.verifyClaudeProviderId || child.model !== call.arguments?.target?.model) throw new Error('Codex native evidence lacks one matching Claude child');

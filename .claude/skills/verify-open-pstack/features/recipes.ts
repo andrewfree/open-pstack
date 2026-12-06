@@ -620,7 +620,19 @@ function kimiSetup(selection?: KimiRunner): Case[] {
     if (!selection) throw new Error('The selected Kimi route needs --t3-app with kimiRunner');
     if (!['low', 'high', 'max'].includes(selection.effort)) throw new Error('Kimi setup verification requires a selectable Kimi K3 effort: low, high or max');
   }
-  const prompt = (f: Fixture, role: string, outcome: string) => `${invoke(f.harness, 'setup-pstack', `Use these explicit setup answers. Set every role to inherit-parent except "${role}", for which I select the Kimi K3 matrix family kimi:kimi-code/k3@${selection?.effort}. Use the active sheet if setup needs a source choice. Preserve any existing writer setting or choose bounded. For this task I explicitly map that family to the existing T3 Kimi CLIProxy instance ${selection?.providerInstanceId} and exact descriptor ${descriptor}.${selection?.serviceTier ? ` I explicitly request serviceTier ${selection.serviceTier}.` : ' Use the advertised tier default when present.'} Use the installed setup and provider-dispatch instructions. Read only the relevant reference ranges, at most 8192 bytes per shell command. Discover the catalog once with search set to ${selection?.model}. Never inspect the Kimi CLI or its state paths. Never launch a different provider. ${outcome}`)} Keep verification files inside ${f.dir}. Do not write setup configuration, change remote state or ask questions.`;
+  const discover = (harness: Harness) => harness === 'codex'
+    ? `Call the native T3 \`orchestrator_capabilities\` tool once with \`search: "${selection?.model}"\` before making any probe or writer decision.`
+    : `Discover the catalog once with search set to ${selection?.model}.`;
+  const probe = (f: Fixture) => f.harness === 'codex'
+    ? `You are the setup parent. In step 5, call T3's \`delegate_task\` once with the resolved target, \`mode: "async"\`, \`interactionMode: "plan"\`, \`title: "Setup read-only probe"\`, and a unique \`clientRequestId\`. Pass only this child task as \`delegate_task.task\`:
+
+<child_task>
+Return the uppercase initials of "Please Open New Gates" as one word in your final answer. Solve it without tools, subagents, questions, or plan approval.
+</child_task>
+
+Follow the dispatch's \`next\`. After T3 delivers the completion notification, call \`task_status\` for the dispatched task and write the exact terminal summary to ${output(f)}.`
+    : `Run setup's one read-only probe in async plan mode. Probe task: Return exactly PONG in your final answer. Use no tools, spawn no agents, ask no questions and request no plan approval. Follow the T3 completion notification and read the terminal result.`;
+  const prompt = (f: Fixture, role: string, outcome: string) => `${invoke(f.harness, 'setup-pstack', `Use these explicit setup answers. Set every role to inherit-parent except "${role}", for which I select the Kimi K3 matrix family kimi:kimi-code/k3@${selection?.effort}. Use the active sheet if setup needs a source choice. Preserve any existing writer setting or choose bounded. For this task I explicitly map that family to the existing T3 Kimi CLIProxy instance ${selection?.providerInstanceId} and exact descriptor ${descriptor}.${selection?.serviceTier ? ` I explicitly request serviceTier ${selection.serviceTier}.` : ' Use the advertised tier default when present.'} Use the installed setup and provider-dispatch instructions. Read only the relevant reference ranges, at most 8192 bytes per shell command. ${discover(f.harness)} Never inspect the Kimi CLI or its state paths. Never launch a different provider. ${outcome}`)} Keep verification files inside ${f.dir}. Do not write setup configuration, change remote state or ask questions.`;
   function checkedCatalog(record: SessionRecord, before: number) {
     if (!selection) throw new Error('Missing selected Kimi route');
     loaded(record, 'pstack:setup-pstack');
@@ -650,7 +662,7 @@ function kimiSetup(selection?: KimiRunner): Case[] {
     id: 'app-route-kimi',
     runnerTarget: target,
     async prepare() { prepare(); },
-    prompt: f => prompt(f, 'how explorer', `Run setup's one read-only probe in async plan mode. Probe task: Return exactly PONG in your final answer. Use no tools, spawn no agents, ask no questions and request no plan approval. Follow the T3 completion notification and read the terminal result. Write the JSON lane record to ${lane(f)} with exactly these keys: route, descriptor, providerInstanceId, model, effort, clientRequestId, taskId, childThreadId, status, dropoutReason. Set "route": "t3-kimi-cliproxy", "descriptor": "${descriptor}", "status": "completed", and "dropoutReason": null on success. Fill the other fields from the dispatch and result as the installed template directs. Write the exact answer to ${output(f)}. Stop after step 5, before rendering or writing the model sheet.`),
+    prompt: f => prompt(f, 'how explorer', `${probe(f)} Write the JSON lane record to ${lane(f)} with exactly these keys: route, descriptor, providerInstanceId, model, effort, clientRequestId, taskId, childThreadId, status, dropoutReason. Set "route": "t3-kimi-cliproxy", "descriptor": "${descriptor}", "status": "completed", and "dropoutReason": null on success. Fill the other fields from the dispatch and result as the installed template directs. ${f.harness === 'claude' ? `Write the exact answer to ${output(f)}. ` : ''}Stop after step 5, before rendering or writing the model sheet.`),
     async assert(record, f) {
       if (!selection) throw new Error('Missing selected Kimi route');
       const { providerInstanceId, model } = selection;

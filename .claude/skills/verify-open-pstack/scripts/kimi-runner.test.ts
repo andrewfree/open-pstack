@@ -88,6 +88,18 @@ test('the verifier selects Kimi coverage only for relevant source and requires t
   await expect(unconfigured!.prepare!(fixture)).rejects.toThrow('needs --t3-app with kimiRunner');
 });
 
+test('the Codex probe assigns the parent the T3 actions and keeps the marker in the child result', () => {
+  const [readOnly] = recipe('kimi-cliproxy', 'codex', [], undefined, target);
+  const fixture: Fixture = { harness: 'codex', dir: root, workspace: root, location: join(root, 'plugins/pstack'), configHome: root,
+    run: async () => { throw new Error('No shell dispatch expected'); } };
+  const task = readOnly!.prompt(fixture);
+  expect(task).toContain('You are the setup parent');
+  expect(task).toContain('Call the native T3 `orchestrator_capabilities` tool once');
+  expect(task).toContain('Pass only this child task as `delegate_task.task`');
+  expect(task).toContain('write the exact terminal summary');
+  expect(task).not.toContain('PONG');
+});
+
 test('the coordinator binds the selected proxy independently of its verification instance', () => {
   const parentTarget = { providerInstanceId: 'verify-codex', model: 'verification-model' };
   const request = { id: 'case', task: 'PONG', responsePath: '/private/case', parentThreadId: 'parent', target: parentTarget, kimiTarget: route };

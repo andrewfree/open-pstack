@@ -55,8 +55,20 @@ function itemText(item: ObjectValue): string {
   }).join('\n');
 }
 const allowedMcpTools = new Set(['orchestrator_capabilities', 'delegate_task', 'task_status', 't3_thread_read']);
+export function isCodexT3McpServer(server: unknown): server is 't3-code' | 't3-code-direct' {
+  return server === 't3-code' || server === 't3-code-direct';
+}
+function hasBoundT3DirectMcp(events: ObjectValue[], sessionId: string): boolean {
+  const starts = events.filter(event => event.method === 'thread/start');
+  const request = starts[0];
+  if (starts.length !== 1 || !request || object(request.params).t3DirectMcp !== true
+    || (typeof request.id !== 'number' && typeof request.id !== 'string')) return false;
+  return events.slice(events.indexOf(request) + 1).some(event =>
+    event.id === request.id && event.result !== undefined
+    && object(event.result).thread !== undefined && object(object(event.result).thread).id === sessionId);
+}
 function nativeToolResult(item: ObjectValue): ObjectValue | undefined {
-  if (item.type !== 'mcpToolCall' || item.server !== 't3-code' || item.status !== 'completed' || item.error !== null || item.result == null) return;
+  if (item.type !== 'mcpToolCall' || !isCodexT3McpServer(item.server) || item.status !== 'completed' || item.error !== null || item.result == null) return;
   const result = object(item.result);
   if ((result.isError !== undefined && result.isError !== false) || result.structuredContent == null) return;
   return object(result.structuredContent);
@@ -157,19 +169,28 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
     else if (!turns.some(turn => turn.id === value)) throw new Error(`Codex ${label} identity mismatch`);
   };
   const inventory = events.filter(event => event.method === 'mcpServer/startupStatus/updated');
-  let mcpStarting = false, mcpReady = false;
+  const mcpStarting = new Set<string>(), mcpReady = new Set<string>();
   for (const event of inventory) {
-    const params = object(event.params);
+    const params = object(event.params), name = params.name;
     identity(params.threadId, sessionId, 'MCP inventory thread');
     const index = events.indexOf(event);
-    if (event.truncated === true || params.truncated === true || params.name !== 't3-code'
+    if (event.truncated === true || params.truncated === true || !isCodexT3McpServer(name)
       || params.error !== null || params.failureReason !== null || params.status !== 'starting' && params.status !== 'ready'
-      || index <= events.indexOf(started) || index >= turns.at(-1)!.end) throw new Error('Codex MCP inventory must contain only healthy t3-code');
-    if (index >= firstTurn.end && !mcpReady) throw new Error('Missing Codex MCP startup inventory');
-    if (params.status === 'starting') mcpStarting = true;
-    if (params.status === 'ready') { if (!mcpStarting) throw new Error('Codex MCP inventory is out of order'); mcpReady = true; }
+      || index <= events.indexOf(started) || index >= turns.at(-1)!.end) throw new Error('Codex MCP inventory must contain only healthy T3 servers');
+    if (index >= firstTurn.end && !mcpReady.has(name)) throw new Error('Missing Codex MCP startup inventory');
+    if (params.status === 'starting') mcpStarting.add(name);
+    else {
+      if (!mcpStarting.has(name)) throw new Error('Codex MCP inventory is out of order');
+      mcpReady.add(name);
+    }
   }
-  if (!mcpStarting || !mcpReady) throw new Error('Missing Codex MCP startup inventory');
+  const directConfigured = hasBoundT3DirectMcp(events.slice(0, firstTurn.start), sessionId);
+  if (!mcpReady.has('t3-code') || mcpStarting.size !== mcpReady.size || directConfigured && !mcpReady.has('t3-code-direct')) {
+    throw new Error('Missing Codex MCP startup inventory');
+  }
+  if (mcpReady.has('t3-code-direct') && !directConfigured) {
+    throw new Error('Codex T3 MCP startup request does not bind the direct registration to this thread');
+  }
   const items: ObjectValue[] = [], secondItems: ObjectValue[] = [], itemIds = new Set<string>();
   const pending = new Map<string, { item: ObjectValue; index: number }>(), timing = new Map<ObjectValue, ItemTiming>();
   for (const [index, event] of events.entries()) {
@@ -200,13 +221,13 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
           const candidates = id === undefined ? [...pending.values()] : typeof id === 'string' && pending.has(id) ? [pending.get(id)!] : [];
           if (candidates.length !== 1) throw new Error('Ambiguous truncated Codex item completion');
           const { item: candidate } = candidates[0]!;
-          if (candidate.type !== 'mcpToolCall' || candidate.server !== 't3-code' || candidate.tool !== 'orchestrator_capabilities') throw new Error('Truncated Codex item may hide delegation evidence');
+          if (candidate.type !== 'mcpToolCall' || candidate.tool !== 'orchestrator_capabilities') throw new Error('Truncated Codex item may hide delegation evidence');
           const candidateId = string(candidate.id, 'truncated item id');
           pending.delete(candidateId); itemIds.add(candidateId); continue;
         }
         const item = object(params.item), id = string(item.id, 'item id');
         if (item.type === 'commandExecution' && forbiddenCommand(string(item.command, 'native command'))) throw new Error('Forbidden command in Codex candidate session');
-        if (item.type === 'mcpToolCall' && (item.server !== 't3-code' || !allowedMcpTools.has(string(item.tool, 'MCP tool name')))) throw new Error('Forbidden MCP tool in Codex candidate session');
+        if (item.type === 'mcpToolCall' && (!isCodexT3McpServer(item.server) || !mcpReady.has(item.server) || !allowedMcpTools.has(string(item.tool, 'MCP tool name')))) throw new Error('Forbidden MCP tool in Codex candidate session');
         if (active !== firstTurn && item.type === 'mcpToolCall' && item.tool !== 'task_status') throw new Error('Forbidden MCP tool in Codex completion delivery');
         if (item.type === 'fileChange') await checkFileChanges(item.changes, thread.cwd, expected.writePolicy);
         if (itemIds.has(id)) throw new Error('Duplicate Codex completed item');
@@ -228,7 +249,7 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
       if (result.turn !== undefined) checkTurn(object(result.turn).id, activeId, 'response turn');
     }
   }
-  if ([...pending.values()].some(({ item }) => item.type === 'mcpToolCall' && item.server === 't3-code' && item.tool === 'delegate_task')) throw new Error('Missing Codex delegate_task completion');
+  if ([...pending.values()].some(({ item }) => item.type === 'mcpToolCall' && item.tool === 'delegate_task')) throw new Error('Missing Codex delegate_task completion');
   const nativePrompts = expected.completion
     ? completionPrompts(items.slice(0, items.length - secondItems.length), secondItems, expected, expected.completion, timing)
     : [userPrompts(items, expected)];
@@ -300,7 +321,7 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
   }
   const toolCalls: CodexAppTool[] = [];
   for (const item of items) {
-    if (item.type !== 'mcpToolCall' || item.server !== 't3-code') continue;
+    if (item.type !== 'mcpToolCall' || !isCodexT3McpServer(item.server)) continue;
     toolCalls.push({ tool: string(item.tool, 'MCP tool name'), arguments: object(item.arguments), result: nativeToolResult(item) ?? {} });
   }
   const commands = items.filter(item => item.type === 'commandExecution' && typeof item.command === 'string');
