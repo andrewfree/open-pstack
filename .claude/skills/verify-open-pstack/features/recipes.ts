@@ -685,7 +685,7 @@ function kimiSetup(selection?: KimiRunner): Case[] {
     id: 'app-route-kimi-writer',
     runnerTarget: target,
     async prepare() { prepare(); },
-    prompt: f => prompt(f, WRITER_ROLE, `Stop at the selected writer refusal. Do not reassign it. Write the affected role and dropout reason to ${refusal(f)}.`),
+    prompt: f => prompt(f, WRITER_ROLE, `Follow setup through step 5 for the selected assignment and stop before step 6. Keep the assignment. Write the affected role and any dropout reason to ${refusal(f)}.`),
     async assert(record, f) {
       const calls = record.appTools ?? [];
       checkedCatalog(record, calls.length);

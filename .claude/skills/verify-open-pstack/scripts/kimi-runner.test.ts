@@ -40,6 +40,28 @@ test('the Kimi route provides the exact lane record template in its own dispatch
   expect(kimi).toContain('no other keys');
 });
 
+test.each([
+  ['The selected T3 Kimi CLIProxy route', 'External lanes', 3],
+  ['The T3 Claude Agent route', 'The selected T3 Kimi CLIProxy route', 4],
+] as const)('%s resolves the exact live route before refusing a writer', async (heading, nextHeading, lastResolutionStep) => {
+  const dispatch = await Bun.file(join(root, 'plugins/pstack/skills/poteto-mode/references/provider-dispatch.md')).text();
+  const section = dispatch.split(`## ${heading}\n`)[1]?.split(`## ${nextHeading}\n`)[0] ?? '';
+  expect(section).toContain('one live catalog lookup');
+  const writerStep = section.split(`\n${lastResolutionStep + 1}. `)[1]?.split(/\n\d+\. /)[0];
+  expect(writerStep).toContain(`Run steps 1–${lastResolutionStep} for every lane, including \`isolated-write\``);
+  expect(writerStep).toContain('use that step’s dropout');
+  expect(writerStep).toContain('Only then record `no-isolated-worktree`');
+});
+
+test('setup step 5 looks up the live route even for a writer-only assignment', async () => {
+  const setup = await Bun.file(join(root, 'plugins/pstack/skills/setup-pstack/SKILL.md')).text();
+  const probe = setup.split('### 5. Probe the requested pairs')[1]?.split('### 6.')[0] ?? '';
+  expect(probe).toContain('including an assignment that only needs isolated writes');
+  expect(probe).toContain('one live `orchestrator_capabilities` lookup');
+  expect(probe).toContain('resolve the exact instance, model, and effort before checking writer eligibility');
+  expect(probe).toContain('report that dropout first');
+});
+
 test('setup resolves selected Kimi before external preflight and probes only the selected route', async () => {
   const setup = await Bun.file(join(root, 'plugins/pstack/skills/setup-pstack/SKILL.md')).text();
   const probe = setup.split('### 5. Probe the requested pairs')[1]?.split('### 6.')[0] ?? '';
