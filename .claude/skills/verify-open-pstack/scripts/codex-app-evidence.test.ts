@@ -51,7 +51,7 @@ afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { rec
 async function asyncFixture() {
   const f = await fixture(), taskId = 'owned-task', title = 'Bound PONG lane';
   const route = { taskId, childThreadId: 'child-thread', childRunId: 'child-run', providerInstanceId: 'verify_claude', model: 'claude-opus-5-5' };
-  const dispatched = { ...delegation(), arguments: { mode: 'async', task: 'Reply PONG', title, clientRequestId: 'one-task' },
+  const dispatched: Event = { ...delegation(), arguments: { mode: 'async', task: 'Reply PONG', title, clientRequestId: 'one-task' },
     result: { structuredContent: { ...route, status: 'running' } } };
   const terminal: Event = { ...delegation('status'), tool: 'task_status', arguments: { taskId }, result: { structuredContent: { ...route,
     status: 'completed', workState: 'result_available', hasPendingChildRuns: false, hasPendingQuestion: false, pendingApproval: null,
@@ -64,6 +64,154 @@ async function asyncFixture() {
 }
 
 describe('Codex app native evidence', () => {
+  test.each([
+    ['accepted', ''],
+    ['accepted short notification', ''],
+    ['accepted tool starts after prompts', ''],
+    ['another child', 'prompt does not match the delegated completion'],
+    ['appended text', 'prompt does not match the delegated completion'],
+    ['appended short notification', 'prompt does not match the delegated completion'],
+    ['sync dispatch', 'dispatch mode must be async'],
+    ['wrong dispatch title', 'dispatch title'],
+    ['wrong requested lane', 'dispatch target route'],
+    ['wrong requested provider', 'dispatch target route'],
+    ['wrong launch lane', 'dispatch result route'],
+    ['another lane', 'terminal route'],
+    ['wrong executed model', 'executed model'],
+    ['null executed model', 'executed model'],
+    ['wrong launch task id', 'dispatch result task id'],
+    ['wrong status request task', 'status request task id'],
+    ['wrong status result task', 'status result task id'],
+    ['missing child run id', 'missing dispatched child run id'],
+    ['wrong child run id', 'status result child run id'],
+    ['missing child thread id', 'missing dispatched child thread id'],
+    ['wrong child thread id', 'status result child thread id'],
+    ['wrong latest terminal run id', 'latest terminal run id'],
+    ['wrong status', 'status result must be completed'],
+    ['wrong latest terminal status', 'latest terminal status must be completed'],
+    ['wrong work state', 'work state'],
+    ['pending child runs', 'pending child runs'],
+    ['pending question', 'pending question'],
+    ['missing pending question', 'pending question'],
+    ['pending approval', 'pending approval'],
+    ['missing pending approval', 'pending approval'],
+    ['timed out wait', 'wait did not report success'],
+    ['missing wait state', 'wait did not report success'],
+    ['wrong terminal summary', 'status result summary'],
+    ['new prompt', 'exactly one delivery prompt'],
+    ['extra original prompt', 'exactly one original prompt'],
+    ['early dispatch', 'one delegate_task in run 1'],
+    ['early status', 'one task_status after the delivery prompt'],
+    ['dispatch starts before prompt', 'one delegate_task in run 1'],
+    ['status starts before prompt', 'one task_status after the delivery prompt'],
+    ['second dispatch in run 1', 'one delegate_task in run 1'],
+    ['new delegation in run 2', 'Forbidden MCP tool in Codex completion delivery'],
+    ['unbound read in run 2', 'Forbidden MCP tool in Codex completion delivery'],
+    ['extra status in run 2', 'one task_status after the delivery prompt'],
+    ['pending item at turn end', 'Pending Codex items at native turn completion'],
+    ['wrong item turn', 'native turn identity mismatch'],
+    ['missing rollout completion', 'Unexpected Codex rollout task count'],
+    ['rollout prompt outside turn', 'rollout evidence outside a native turn'],
+    ['different rollout prompt', 'rollout request differs'],
+    ['delivery rollout prompt in run 1', 'rollout request differs'],
+    ['late MCP readiness', 'Missing Codex MCP startup inventory'],
+    ['forbidden command', 'Forbidden command'],
+    ['third turn', 'native turn count'],
+    ['unrequested second turn', 'native turn count'],
+    ['failed second turn', 'did not complete successfully'],
+    ['duplicate turn id', 'native lifecycle is out of order'],
+    ['early rollout boundary', 'rollout lifecycle is out of order'],
+  ])('checks both native turns of a T3 completion delivery (%s)', async (shape, reason) => {
+    const f = await asyncFixture(), next = shape === 'duplicate turn id' ? turnId : 'delivery-turn';
+    const launch = f.dispatched.result.structuredContent, terminal = f.terminal.result.structuredContent;
+    const target = { providerInstanceId: terminal.providerInstanceId, model: terminal.model };
+    f.dispatched.arguments.target = { ...target };
+    const completion = { taskId: terminal.taskId, title: f.dispatched.arguments.title, summary: terminal.summary, target };
+    const child = shape.endsWith('short notification') ? '' : ` in child thread ${terminal.childThreadId}`;
+    const text = `Delegated task ${shape === 'another child' ? 'foreign' : terminal.taskId} (${completion.title})${child} [completed]:\nPONG`
+      + (shape.startsWith('appended ') ? '\nStart another task.' : '');
+    f.notification.content[0]!.text = text;
+    Object.assign(terminal, { executedModel: target.model, waitTimedOut: false });
+    const overrides: Record<string, [Event, Event]> = {
+      'sync dispatch': [f.dispatched.arguments, { mode: 'wait' }],
+      'wrong dispatch title': [f.dispatched.arguments, { title: 'foreign' }],
+      'wrong requested lane': [f.dispatched.arguments.target, { model: 'foreign' }],
+      'wrong requested provider': [f.dispatched.arguments.target, { providerInstanceId: 'foreign' }],
+      'wrong launch lane': [launch, { providerInstanceId: 'foreign' }],
+      'another lane': [terminal, { model: 'foreign' }],
+      'wrong executed model': [terminal, { executedModel: 'foreign' }],
+      'null executed model': [terminal, { executedModel: null }],
+      'wrong launch task id': [launch, { taskId: 'foreign' }],
+      'wrong status request task': [f.terminal.arguments, { taskId: 'foreign' }],
+      'wrong status result task': [terminal, { taskId: 'foreign' }],
+      'missing child run id': [launch, { childRunId: '' }],
+      'wrong child run id': [terminal, { childRunId: 'foreign' }],
+      'missing child thread id': [launch, { childThreadId: '' }],
+      'wrong child thread id': [terminal, { childThreadId: 'foreign' }],
+      'wrong latest terminal run id': [terminal, { latestTerminalRunId: 'foreign' }],
+      'wrong status': [terminal, { status: 'failed' }],
+      'wrong latest terminal status': [terminal, { latestTerminalStatus: 'failed' }],
+      'wrong work state': [terminal, { workState: 'running' }],
+      'pending child runs': [terminal, { hasPendingChildRuns: true }],
+      'pending question': [terminal, { hasPendingQuestion: true }],
+      'missing pending question': [terminal, { hasPendingQuestion: undefined }],
+      'pending approval': [terminal, { pendingApproval: {} }],
+      'missing pending approval': [terminal, { pendingApproval: undefined }],
+      'timed out wait': [terminal, { waitTimedOut: true }],
+      'missing wait state': [terminal, { waitTimedOut: undefined }],
+      'wrong terminal summary': [terminal, { summary: 'other' }],
+    };
+    const override = overrides[shape];
+    if (override) Object.assign(...override);
+    const laterItem = (item: Event): Event => ({ method: 'item/completed', params: { threadId: sessionId, turnId: next, item } });
+    const laterTurn = (method: string, status: string, id = next) => ({ method, params: { threadId: sessionId, turn: { id, rootTurnId: id, status, error: null } } });
+    f.events.splice(-3, 2);
+    if (shape === 'extra original prompt') {
+      const copy = { ...f.notification, id: 'original-extra', content: [{ type: 'text', text: `Delegated task ${completion.taskId} (${completion.title}) [completed]:\nPONG` }] };
+      f.events.splice(-1, 0, nativeItem(copy), nativeItem({ ...f.terminal, id: 'original-status' }));
+      f.rows.splice(-2, 0, message(copy.content[0].text, 'user.text'));
+    }
+    if (shape === 'second dispatch in run 1') f.events.splice(-1, 0, nativeItem({ ...f.dispatched, id: 'second-delegate' }));
+    if (shape === 'early dispatch') f.events.splice(5, 0, ...f.events.splice(-2, 1));
+    if (shape === 'dispatch starts before prompt') f.events.splice(5, 0, nativeStart(f.dispatched));
+    if (shape === 'accepted tool starts after prompts') f.events.splice(-2, 0, nativeStart(f.dispatched));
+    const laterCommand = { id: 'later-command', type: 'commandExecution', command: shape === 'forbidden command' ? 'gh pr create' : 'ls', status: 'completed', exitCode: 0 };
+    if (shape === 'pending item at turn end') f.events.splice(-1, 0, nativeStart(laterCommand));
+    const secondMcp = shape === 'new delegation in run 2' ? { ...f.dispatched, id: 'second-delegate' }
+      : shape === 'unbound read in run 2' ? { ...f.terminal, id: 'read', tool: 't3_thread_read' }
+      : shape === 'extra status in run 2' ? { ...f.terminal, id: 'second-status' } : undefined;
+    const statusStart = nativeStart(f.terminal);
+    statusStart.params.turnId = next;
+    f.events.push(laterTurn('turn/started', 'inProgress'),
+      ...(shape === 'status starts before prompt' ? [statusStart] : []),
+      ...(shape === 'early status' ? [laterItem(f.terminal)] : []), laterItem(f.notification),
+      ...(shape === 'new prompt' ? [laterItem({ ...f.notification, id: 'new', content: [{ type: 'text', text: 'Do more work' }] })] : []),
+      ...(shape === 'accepted tool starts after prompts' ? [statusStart] : []),
+      ...(shape === 'early status' ? [] : [laterItem(f.terminal)]), ...(secondMcp ? [laterItem(secondMcp)] : []),
+      shape === 'wrong item turn' ? nativeItem(laterCommand) : laterItem(laterCommand),
+      laterTurn('turn/completed', shape === 'failed second turn' ? 'failed' : 'completed'));
+    if (shape === 'third turn') f.events.push(laterTurn('turn/started', 'inProgress', 'third'), laterTurn('turn/completed', 'completed', 'third'));
+    if (shape === 'late MCP readiness') f.events.splice(-1, 0, ...f.events.splice(3, 1));
+    const rollout = (type: string) => ({ type: 'event_msg', payload: { type, turn_id: next, root_turn_id: next } });
+    const prompt = message(shape === 'different rollout prompt' ? 'Do more work' : text, 'user.text');
+    prompt.payload.internal_chat_message_metadata_passthrough.turn_id = next;
+    f.rows.splice(-2, 1);
+    if (shape === 'rollout prompt outside turn') f.rows.push(prompt);
+    f.rows.push(rollout('task_started'));
+    if (shape === 'delivery rollout prompt in run 1') f.rows.splice(-2, 0, message(text, 'user.text'));
+    else if (shape !== 'rollout prompt outside turn') f.rows.push(prompt);
+    if (shape !== 'missing rollout completion') f.rows.push(rollout('task_complete'));
+    if (shape === 'early rollout boundary') f.rows.splice(4, 0, ...f.rows.splice(-3, 1));
+    await f.save();
+    const check = parseCodexAppEvidence(serialize(f.events), { ...f.expected, completion: shape === 'unrequested second turn' ? undefined : completion });
+    if (reason) await expect(check).rejects.toThrow(reason);
+    else {
+      const evidence = await check;
+      expect(evidence.session.skills).toEqual(['pstack:principle-prove-it-works']);
+      expect(evidence.session.commands).toEqual(['/bin/zsh -lc pwd', 'ls']);
+      expect(evidence.toolCalls.map(call => call.tool)).toEqual(['delegate_task', 'task_status']);
+    }
+  });
   test('binds an async completion notification to the original delegate and later terminal status in both streams', async () => {
     const f = await asyncFixture();
     const evidence = await parseCodexAppEvidence(serialize(f.events), f.expected);

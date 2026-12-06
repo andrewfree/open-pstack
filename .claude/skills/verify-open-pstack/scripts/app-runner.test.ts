@@ -39,6 +39,7 @@ async function appCase(f: Fixture, routes: string[] = []): Promise<Case> {
 test('the Codex parent resolves its own T3 route and proves catalog, async plan dispatch, completion and lane record', async () => {
   const r = record(), f = await fixture(r), c = await appCase(f);
   expect((await c.assert(r, f)).assertions).toContain('concrete-family-revision');
+  expect(c.completionTarget?.()).toEqual({ providerInstanceId: target.providerInstanceId, modelSelector: 'opus' });
   expect(c.prompt(f)).toContain('claude:opus@max'); expect(c.prompt(f)).toContain(target.providerInstanceId);
   expect(c.prompt(f)).toContain(`search set to ${target.providerInstanceId}`); expect(c.prompt(f)).not.toContain(target.model);
 });
@@ -99,6 +100,8 @@ test('an explicit Claude runner route becomes the T3 case, never an external run
   expect(cases.map(c => c.id)).toEqual(['route-1', 'app-route-1', 'claude-route-refusal']);
   await cases[1]!.prepare!(f);
   expect(cases[1]!.prompt(f)).toContain('claude:fable@high');
+  expect(cases[1]!.completionTarget?.()).toEqual({ providerInstanceId: target.providerInstanceId, modelSelector: 'fable' });
+  expect(cases.filter(c => c.completionTarget).map(c => c.id)).toEqual(['app-route-1']);
 });
 test('the T3 case refuses to run without the app transport', async () => {
   const f = await fixture(), c = recipe('runner', 'codex').find(c => c.id === 'app-route-1')!;
