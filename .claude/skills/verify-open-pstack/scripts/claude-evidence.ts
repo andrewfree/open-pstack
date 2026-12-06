@@ -12,7 +12,7 @@ export interface ClaudeEvidenceOptions {
   sessionId?: string;
   model?: string;
   writePolicy?: NativeWritePolicy;
-  completionCalls?: ReadonlyMap<string, string>;
+  completionCalls?: ReadonlyMap<string, { name: string; turn: number }>;
 }
 export interface ClaudeSkillEvidence { name: string; path: string; sha256: string; toolUseId: string }
 export interface ClaudeHookEvidence { hookId: string; declaredCommand: string; contextPath: string; contextHash: string }
@@ -136,12 +136,16 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
   if (results.length !== inits.length || results.some(result => result.subtype !== 'success' || result.is_error !== false || result.terminal_reason !== 'completed')) {
     throw new Error('Claude evidence requires a successful terminal result for each native turn');
   }
-  const turns = inits.map((start, index) => ({ start: events.indexOf(start), end: events.indexOf(results[index]!) }));
+  const turns = inits.map((init, index) => ({
+    number: index + 1, start: events.indexOf(init), end: events.indexOf(results[index]!),
+    tools: new Map<string, Tool>(), agents: new Map<string, AgentCall>(),
+  }));
   if (turns.some(({ start, end }, index) => end <= start || (turns[index - 1]?.end ?? -1) >= start)) throw new Error('Claude terminal result precedes init');
-  const tools = new Map<string, Tool>(), agents = new Map<string, AgentCall>();
   for (const [index, event] of events.entries()) {
     if (event.type !== 'assistant' && event.type !== 'user') continue;
-    if (!turns.some(turn => index > turn.start && index < turn.end)) throw new Error('Claude message outside native session boundaries');
+    const turn = turns.find(turn => index > turn.start && index < turn.end);
+    if (!turn) throw new Error('Claude message outside native session boundaries');
+    const { tools, agents } = turn;
     const message = object(event.message);
     if (expected.model !== undefined && event.type === 'assistant' && event.parent_tool_use_id == null && message.model !== undefined && message.model !== expected.model) throw new Error('Claude assistant model mismatch');
     if (event.isSynthetic === true && (typeof message.content === 'string' ? dailyHookText.test(message.content) : Array.isArray(message.content) && message.content.some(value => {
@@ -152,8 +156,11 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
       const block = object(value);
       if (event.type === 'assistant' && block.type === 'tool_use') {
         const name = string(block.name, 'tool name');
-        if (name.startsWith('mcp__') && (typeof block.id !== 'string' || expected.completionCalls?.get(block.id) !== name
-          || event.parent_tool_use_id !== null || event.isReplay === true)) throw new Error('Forbidden MCP tool in Claude candidate session');
+        if (name.startsWith('mcp__')) {
+          const binding = typeof block.id === 'string' ? expected.completionCalls?.get(block.id) : undefined;
+          if (binding?.name !== name || binding.turn !== turn.number
+            || event.parent_tool_use_id !== null || event.isReplay === true) throw new Error('Forbidden MCP tool in Claude candidate session');
+        }
         if (name === 'Bash' && forbiddenCommand(string(object(block.input).command, 'Bash command'))) throw new Error('Forbidden command in Claude candidate session');
         if (name === 'Write' || name === 'Edit') await assertAllowedWrite(string(object(block.input).file_path, 'write target'), cwd, expected.writePolicy);
       }
@@ -224,11 +231,11 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
     }
   }
   const nativeAgents: NativeAgent[] = [];
-  for (const [id, agent] of agents) {
+  const agentCalls = turns.flatMap(turn => [...turn.agents].map(([id, agent]) => ({ id, agent, turn })));
+  for (const { id, agent, turn } of agentCalls) {
     const result = agent.result;
     if (!result) throw new Error('Missing Claude Agent result');
     if (result.async) {
-      const resultIndex = turns.find(turn => agent.index > turn.start && agent.index < turn.end)!.end;
       const taskEvents = events.filter(event => event.type === 'system' && (event.tool_use_id === id || event.task_id === result.agentId));
       const starts = taskEvents.filter(event => event.subtype === 'task_started');
       if (starts.length !== 1) throw new Error('Missing or ambiguous Claude background Agent start');
@@ -237,7 +244,7 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
         || start.subagent_type !== agent.subagentType || start.task_type !== 'local_agent' || start.is_backgrounded !== true) throw new Error('Claude background Agent start differs from invocation');
       for (const taskEvent of taskEvents) {
         const index = events.indexOf(taskEvent);
-        if (index < startIndex || index > resultIndex || taskEvent.task_id !== result.agentId || taskEvent.run_id !== runId
+        if (index < startIndex || index > turn.end || taskEvent.task_id !== result.agentId || taskEvent.run_id !== runId
           || taskEvent.tool_use_id !== undefined && taskEvent.tool_use_id !== id) throw new Error('Claude background Agent task identity mismatch');
       }
       const notifications = taskEvents.filter(event => event.subtype === 'task_notification');
@@ -260,7 +267,8 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
       ...await agentDefinition(agent.subagentType, pluginRoot) });
   }
   const skills: ClaudeSkillEvidence[] = [], commands: string[] = [];
-  for (const tool of tools.values()) {
+  const tools = turns.flatMap(turn => [...turn.tools.values()]);
+  for (const tool of tools) {
     if (!tool.result) throw new Error(`Missing Claude tool result: ${tool.id}`);
     if (!tool.result.success) continue;
     if (tool.name === 'Bash') { commands.push(tool.input); continue; }
@@ -276,6 +284,6 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
     skills.push({ name: tool.input, path, sha256: createHash('sha256').update(content).digest('hex'), toolUseId: tool.id });
   }
   return { session: { harness: 'claude', exitCode: 0, started: expected.started, skills: skills.map(skill => skill.name), commands,
-    commandAttempts: [...tools.values()].filter(tool => tool.name === 'Bash').map(tool => tool.input), ...(nativeAgents.length ? { nativeAgents } : {}) },
+    commandAttempts: tools.filter(tool => tool.name === 'Bash').map(tool => tool.input), ...(nativeAgents.length ? { nativeAgents } : {}) },
     sessionId, cwd, pluginRoot, cliVersion, hooks, skills, raw: text };
 }

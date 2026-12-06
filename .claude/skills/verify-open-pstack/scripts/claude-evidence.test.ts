@@ -62,6 +62,16 @@ async function fixture(): Promise<{ expected: ClaudeEvidenceOptions; events: Eve
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
 describe('Claude native candidate evidence', () => {
+  test('does not borrow an Agent result from the next native turn', async () => {
+    const f = await fixture();
+    const init = f.events.find(event => event.subtype === 'init')!;
+    const terminal = f.events.find(event => event.type === 'result')!;
+    const [agentUse, nested, agentResult] = nativeAgent();
+    f.events.splice(f.events.indexOf(terminal), 0, agentUse!, nested!);
+    f.events.push(init, agentResult!, terminal);
+    const check = parseClaudeEvidence(serialize(f.events), { ...f.expected, completionCalls: new Map() });
+    await expect(check).rejects.toThrow('Missing Claude Agent result');
+  });
   test('binds background candidate Agent launch to its native completion notification', async () => {
     const { expected, events } = await fixture(); events.splice(8, 0, ...backgroundAgent('pstack:pstack-haiku-max'));
     const observed = (await parseClaudeEvidence(serialize(events), expected)).session.nativeAgents![0]!;

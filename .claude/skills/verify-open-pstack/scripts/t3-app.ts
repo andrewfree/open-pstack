@@ -4,7 +4,7 @@ import { lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile 
 import { isAbsolute, join, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { interruption, save } from './io.ts';
-import { parseClaudeEvidence } from './claude-evidence.ts';
+import { parseClaudeEvidence, type ClaudeEvidenceOptions } from './claude-evidence.ts';
 import { parseCodexAppEvidence } from './codex-app-evidence.ts';
 import { parseSession } from './harness.ts';
 import { removeCodexHome } from './isolation.ts';
@@ -281,7 +281,7 @@ function claudeT3Call(events: JsonObject[], name: string): T3NativeCall | undefi
   if (args && payload) return { id, arguments: args, result: payload };
 }
 
-function validateClaudeCompletion(native: string, prompts: JsonObject[], request: AppRequest, completion: T3Completion): ReadonlyMap<string, string> {
+function validateClaudeCompletion(native: string, prompts: JsonObject[], request: AppRequest, completion: T3Completion): NonNullable<ClaudeEvidenceOptions['completionCalls']> {
   validateClaudePrompt(prompts.slice(0, 1), request.task, request.parentThreadId);
   const events: JsonObject[] = native.trim().split('\n').map(line => JSON.parse(line));
   const boundary = events.findIndex(event => event.type === 'result');
@@ -292,7 +292,7 @@ function validateClaudeCompletion(native: string, prompts: JsonObject[], request
   if (!terminal) throw new Error('Claude completion delivery has no successful native task_status in run 2');
   if (dispatched.id === terminal.id) throw new Error('Claude completion delivery must use distinct native tool ids');
   validateDelegatedCompletion(completion, dispatched, terminal, claudePromptText(prompts[1]), 'claude');
-  return new Map([[dispatched.id, delegate], [terminal.id, status]]);
+  return new Map([[dispatched.id, { name: delegate, turn: 1 }], [terminal.id, { name: status, turn: 2 }]]);
 }
 
 export function validateClaudeLaunch(native: string, launches: JsonObject[], model: string, binary: string, effort?: string, turns = 1): void {

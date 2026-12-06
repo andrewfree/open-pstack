@@ -8,6 +8,7 @@ import { validateDelegatedCompletion, type T3Completion, type T3NativeCall } fro
 import type { SessionRecord } from './types.ts';
 
 type ObjectValue = Record<string, unknown>;
+type ItemTiming = { start: number; end: number };
 export interface CodexAppEvidenceOptions {
   pluginRoot: string; workspace: string; codexHome: string; started: number; prompt: string; parentThreadId: string; model?: string;
   writePolicy?: NativeWritePolicy;
@@ -94,26 +95,27 @@ function userPrompts(items: ObjectValue[], expected: Pick<CodexAppEvidenceOption
   return prompts;
 }
 
-function completionPrompts(first: ObjectValue[], second: ObjectValue[], expected: CodexAppEvidenceOptions, completion: T3Completion): string[] {
+function completionPrompts(first: ObjectValue[], second: ObjectValue[], expected: CodexAppEvidenceOptions, completion: T3Completion,
+  timing: ReadonlyMap<ObjectValue, ItemTiming>): [string[], string[]] {
   const original = userPrompts(first, expected);
   if (original.length !== 1) throw new Error('Codex completion delivery requires exactly one original prompt');
   const messages = second.filter(item => item.type === 'userMessage');
   if (messages.length !== 1) throw new Error('Codex completion delivery requires exactly one delivery prompt');
-  const call = (items: ObjectValue[], tool: string, after: number): T3NativeCall | undefined => {
+  const call = (items: ObjectValue[], tool: string, prompt: ObjectValue): T3NativeCall | undefined => {
     const matches = items.filter(item => item.type === 'mcpToolCall' && item.tool === tool);
     if (matches.length !== 1) return;
     const item = matches[0]!;
-    if (items.indexOf(item) <= after) return;
+    if (timing.get(item)!.start <= timing.get(prompt)!.end) return;
     const result = nativeToolResult(item);
     if (result) return { id: string(item.id, 'completion tool id'), arguments: object(item.arguments), result };
   };
-  const dispatch = call(first, 'delegate_task', first.findIndex(item => item.type === 'userMessage'));
+  const dispatch = call(first, 'delegate_task', first.find(item => item.type === 'userMessage')!);
   if (!dispatch) throw new Error('Codex completion delivery requires one delegate_task in run 1 after the original prompt');
-  const message = messages[0]!, terminal = call(second, 'task_status', second.indexOf(message));
+  const message = messages[0]!, terminal = call(second, 'task_status', message);
   if (!terminal) throw new Error('Codex completion delivery requires one task_status after the delivery prompt');
   const text = itemText(message);
   validateDelegatedCompletion(completion, dispatch, terminal, text, 'codex');
-  return [...original, text];
+  return [original, [text]];
 }
 async function checkFileChanges(changes: unknown, cwd: unknown, policy?: NativeWritePolicy): Promise<void> {
   if (!Array.isArray(changes)) throw new Error('Missing Codex native file changes');
@@ -168,7 +170,8 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
     if (params.status === 'ready') { if (!mcpStarting) throw new Error('Codex MCP inventory is out of order'); mcpReady = true; }
   }
   if (!mcpStarting || !mcpReady) throw new Error('Missing Codex MCP startup inventory');
-  const items: ObjectValue[] = [], secondItems: ObjectValue[] = [], itemIds = new Set<string>(), pending = new Map<string, ObjectValue>();
+  const items: ObjectValue[] = [], secondItems: ObjectValue[] = [], itemIds = new Set<string>();
+  const pending = new Map<string, { item: ObjectValue; index: number }>(), timing = new Map<ObjectValue, ItemTiming>();
   for (const [index, event] of events.entries()) {
     const active = turns.find(turn => index >= turn.start && index <= turn.end);
     const activeId = expected.completion ? active?.id : turnId;
@@ -196,7 +199,7 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
           const id = params.item === undefined ? undefined : object(params.item).id;
           const candidates = id === undefined ? [...pending.values()] : typeof id === 'string' && pending.has(id) ? [pending.get(id)!] : [];
           if (candidates.length !== 1) throw new Error('Ambiguous truncated Codex item completion');
-          const candidate = candidates[0]!;
+          const { item: candidate } = candidates[0]!;
           if (candidate.type !== 'mcpToolCall' || candidate.server !== 't3-code' || candidate.tool !== 'orchestrator_capabilities') throw new Error('Truncated Codex item may hide delegation evidence');
           const candidateId = string(candidate.id, 'truncated item id');
           pending.delete(candidateId); itemIds.add(candidateId); continue;
@@ -209,11 +212,12 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
         if (itemIds.has(id)) throw new Error('Duplicate Codex completed item');
         if (event.method === 'item/started') {
           if (pending.has(id)) throw new Error('Duplicate Codex item start');
-          pending.set(id, item); continue;
+          pending.set(id, { item, index }); continue;
         }
-        const prior = pending.get(id);
+        const start = pending.get(id), prior = start?.item;
         if (prior && (prior.type !== item.type || prior.type === 'mcpToolCall' && (prior.server !== item.server || prior.tool !== item.tool || !isDeepStrictEqual(prior.arguments, item.arguments)))) throw new Error('Codex native tool changed between start and completion');
         pending.delete(id);
+        timing.set(item, { start: start?.index ?? index, end: index });
         itemIds.add(id); items.push(item);
         if (active !== firstTurn) secondItems.push(item);
       }
@@ -224,10 +228,10 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
       if (result.turn !== undefined) checkTurn(object(result.turn).id, activeId, 'response turn');
     }
   }
-  if ([...pending.values()].some(item => item.type === 'mcpToolCall' && item.server === 't3-code' && item.tool === 'delegate_task')) throw new Error('Missing Codex delegate_task completion');
+  if ([...pending.values()].some(({ item }) => item.type === 'mcpToolCall' && item.server === 't3-code' && item.tool === 'delegate_task')) throw new Error('Missing Codex delegate_task completion');
   const nativePrompts = expected.completion
-    ? completionPrompts(items.slice(0, items.length - secondItems.length), secondItems, expected, expected.completion)
-    : userPrompts(items, expected);
+    ? completionPrompts(items.slice(0, items.length - secondItems.length), secondItems, expected, expected.completion, timing)
+    : [userPrompts(items, expected)];
   const codexHome = await realpath(expected.codexHome);
   const homeReplies = events.filter(event => event.result !== undefined && object(event.result).codexHome !== undefined);
   if (homeReplies.length) {
@@ -253,7 +257,8 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
   });
   if (rolloutTurns.some((turn, i) => (rolloutTurns[i - 1]?.end ?? -1) >= turn.start || turn.start >= turn.end)) throw new Error('Codex rollout lifecycle is out of order');
   const pluginRoot = await inside(expected.pluginRoot, codexHome), workspace = await realpath(expected.workspace);
-  const prompts: string[] = [], skills: CodexAppEvidence['skills'] = [];
+  const prompts = new Map<string, string[]>(turns.map(({ id }) => [id, []]));
+  const skills: CodexAppEvidence['skills'] = [];
   for (const [index, row] of rows.entries()) {
     const active = rolloutTurns.find(turn => index >= turn.start && index <= turn.end);
     const activeId = expected.completion ? active?.id : turnId;
@@ -275,7 +280,7 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
       if (activeId === undefined) throw new Error('Codex rollout evidence outside a native turn');
       identity(metadata?.turn_id, activeId, 'rollout evidence turn');
       const content = object(part), body = string(content.text, 'rollout message text');
-      if (kind === 'user.text') { prompts.push(body); continue; }
+      if (kind === 'user.text') { prompts.get(activeId)!.push(body); continue; }
       const match = /^<skill>\n<name>([^<>\n]+)<\/name>\n<path>([^<>\n]+)<\/path>\n([\s\S]*)\n<\/skill>$/.exec(body);
       if (!match) throw new Error('Invalid Codex native skill injection');
       const [, name, path, injected] = match;
@@ -290,7 +295,9 @@ export async function parseCodexAppEvidence(text: string, expected: CodexAppEvid
       skills.push({ name: name!, path: source, sha256: createHash('sha256').update(contents).digest('hex') });
     }
   }
-  if (!isDeepStrictEqual(prompts, nativePrompts)) throw new Error('Codex rollout request differs from native request');
+  if (rolloutTurns.some(({ id }, index) => !isDeepStrictEqual(prompts.get(id), nativePrompts[index]))) {
+    throw new Error('Codex rollout request differs from native request');
+  }
   const toolCalls: CodexAppTool[] = [];
   for (const item of items) {
     if (item.type !== 'mcpToolCall' || item.server !== 't3-code') continue;

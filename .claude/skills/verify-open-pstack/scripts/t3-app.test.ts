@@ -479,6 +479,9 @@ test.each([
   ['failed second result', 'successful terminal result for each native turn'],
   ['overlapping turns', 'Claude terminal result precedes init'],
   ['unbound MCP call', 'Forbidden MCP tool'],
+  ['dispatch repeated in run 2', 'Forbidden MCP tool'],
+  ['status repeated in run 1', 'Forbidden MCP tool'],
+  ['Bash result in run 2', 'Missing Claude tool result: before'],
   ['sidechain completion id', 'Forbidden MCP tool'],
   ['replayed completion id', 'Forbidden MCP tool'],
   ['message between turns', 'outside native session boundaries'],
@@ -547,17 +550,20 @@ test.each([
     const log = outgoing({ type: 'query.open', options: { ...launch()[0]!.options, model: p.target.model, pathToClaudeCodeExecutable: join(a.launcherDirectory, 'claude') } }, first)
       + outgoing(offer(shape === 'wrong original prompt' ? 'A different task' : p.task)[0]!, first)
       + [hookStarted!, hookResponse!, init!].map(event => incoming(event, first)).join('')
-      + tool('before', 'Bash', { command: 'pwd' }, 'ok', first)
+      + use('before', 'Bash', { command: 'pwd' }, first)
+      + (shape === 'Bash result in run 2' ? '' : toolResult('before', 'Bash', 'ok', first))
       + firstDispatch
       + (shape === 'duplicate dispatch result' ? toolResult('delegate', dispatchName, nested, first) : '')
       + (shape === 'second dispatch in run 1' ? tool('other-delegate', dispatchName, dispatchInput, nested, first) : '')
       + (shape === 'status in run 1' ? statusCall(first) : '')
+      + (shape === 'status repeated in run 1' ? use('status', statusName, { taskId: delivery.taskId }, first) : '')
       + (shape === 'overlapping turns' ? '' : incoming(terminal!, first))
       + betweenTurns + outgoing(offer(completionText)[0]!, second)
       + (shape === 'extra prompt' ? outgoing(offer('Do more work')[0]!, second) : '')
       + incoming(nextInit, second)
       + (shape === 'overlapping turns' ? incoming(terminal!, second) : '')
-      + (shape === 'dispatch in run 2' ? dispatch(second) : '')
+      + (shape === 'dispatch in run 2' || shape === 'dispatch repeated in run 2' ? dispatch(second) : '')
+      + (shape === 'Bash result in run 2' ? toolResult('before', 'Bash', 'ok', second) : '')
       + (shape === 'status in run 1' ? '' : statusCall(second))
       + (shape === 'unbound MCP call' ? use('extra', dispatchName, {}, second) : '')
       + (shape === 'sidechain completion id' ? use('delegate', dispatchName, {}, second, { parent_tool_use_id: 'agent' }) : '')

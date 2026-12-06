@@ -67,6 +67,7 @@ describe('Codex app native evidence', () => {
   test.each([
     ['accepted', ''],
     ['accepted short notification', ''],
+    ['accepted tool starts after prompts', ''],
     ['another child', 'prompt does not match the delegated completion'],
     ['appended text', 'prompt does not match the delegated completion'],
     ['appended short notification', 'prompt does not match the delegated completion'],
@@ -101,6 +102,8 @@ describe('Codex app native evidence', () => {
     ['extra original prompt', 'exactly one original prompt'],
     ['early dispatch', 'one delegate_task in run 1'],
     ['early status', 'one task_status after the delivery prompt'],
+    ['dispatch starts before prompt', 'one delegate_task in run 1'],
+    ['status starts before prompt', 'one task_status after the delivery prompt'],
     ['second dispatch in run 1', 'one delegate_task in run 1'],
     ['new delegation in run 2', 'Forbidden MCP tool in Codex completion delivery'],
     ['unbound read in run 2', 'Forbidden MCP tool in Codex completion delivery'],
@@ -110,6 +113,7 @@ describe('Codex app native evidence', () => {
     ['missing rollout completion', 'Unexpected Codex rollout task count'],
     ['rollout prompt outside turn', 'rollout evidence outside a native turn'],
     ['different rollout prompt', 'rollout request differs'],
+    ['delivery rollout prompt in run 1', 'rollout request differs'],
     ['late MCP readiness', 'Missing Codex MCP startup inventory'],
     ['forbidden command', 'Forbidden command'],
     ['third turn', 'native turn count'],
@@ -169,14 +173,20 @@ describe('Codex app native evidence', () => {
     }
     if (shape === 'second dispatch in run 1') f.events.splice(-1, 0, nativeItem({ ...f.dispatched, id: 'second-delegate' }));
     if (shape === 'early dispatch') f.events.splice(5, 0, ...f.events.splice(-2, 1));
+    if (shape === 'dispatch starts before prompt') f.events.splice(5, 0, nativeStart(f.dispatched));
+    if (shape === 'accepted tool starts after prompts') f.events.splice(-2, 0, nativeStart(f.dispatched));
     const laterCommand = { id: 'later-command', type: 'commandExecution', command: shape === 'forbidden command' ? 'gh pr create' : 'ls', status: 'completed', exitCode: 0 };
     if (shape === 'pending item at turn end') f.events.splice(-1, 0, nativeStart(laterCommand));
     const secondMcp = shape === 'new delegation in run 2' ? { ...f.dispatched, id: 'second-delegate' }
       : shape === 'unbound read in run 2' ? { ...f.terminal, id: 'read', tool: 't3_thread_read' }
       : shape === 'extra status in run 2' ? { ...f.terminal, id: 'second-status' } : undefined;
+    const statusStart = nativeStart(f.terminal);
+    statusStart.params.turnId = next;
     f.events.push(laterTurn('turn/started', 'inProgress'),
+      ...(shape === 'status starts before prompt' ? [statusStart] : []),
       ...(shape === 'early status' ? [laterItem(f.terminal)] : []), laterItem(f.notification),
       ...(shape === 'new prompt' ? [laterItem({ ...f.notification, id: 'new', content: [{ type: 'text', text: 'Do more work' }] })] : []),
+      ...(shape === 'accepted tool starts after prompts' ? [statusStart] : []),
       ...(shape === 'early status' ? [] : [laterItem(f.terminal)]), ...(secondMcp ? [laterItem(secondMcp)] : []),
       shape === 'wrong item turn' ? nativeItem(laterCommand) : laterItem(laterCommand),
       laterTurn('turn/completed', shape === 'failed second turn' ? 'failed' : 'completed'));
@@ -188,7 +198,8 @@ describe('Codex app native evidence', () => {
     f.rows.splice(-2, 1);
     if (shape === 'rollout prompt outside turn') f.rows.push(prompt);
     f.rows.push(rollout('task_started'));
-    if (shape !== 'rollout prompt outside turn') f.rows.push(prompt);
+    if (shape === 'delivery rollout prompt in run 1') f.rows.splice(-2, 0, message(text, 'user.text'));
+    else if (shape !== 'rollout prompt outside turn') f.rows.push(prompt);
     if (shape !== 'missing rollout completion') f.rows.push(rollout('task_complete'));
     if (shape === 'early rollout boundary') f.rows.splice(4, 0, ...f.rows.splice(-3, 1));
     await f.save();
