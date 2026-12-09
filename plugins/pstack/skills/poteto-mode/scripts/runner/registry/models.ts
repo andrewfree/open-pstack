@@ -147,6 +147,21 @@ export const FAMILIES = [
     upstream: null,
   }),
   family({
+    name: "gemini-4-neon",
+    label: "Gemini 4 Neon (Antigravity)",
+    provider: "agy",
+    model: "gemini-4-neon",
+    // `agy models`, Antigravity CLI 1.5.27.
+    efforts: {
+      low: "gemini-4-neon-low",
+      medium: "gemini-4-neon-medium",
+      high: "gemini-4-neon-high",
+      xhigh: "gemini-4-neon-xhigh",
+    },
+    defaultEffort: "high",
+    upstream: null,
+  }),
+  family({
     name: "composer-2.5",
     label: "Composer 2.5 (Cursor)",
     provider: "cursor",
@@ -157,13 +172,13 @@ export const FAMILIES = [
   }),
   family({
     name: "gemini-3.7-flash",
-    label: "Gemini 3.7 Flash (Cursor)",
+    label: "Gemini 3.7 Flash (Cursor, refused)",
     provider: "cursor",
     model: "gemini-3.7-flash",
-    // `cursor-agent models`, Cursor CLI 2026.10.14-0f9edde. There is no bare `gemini-3.7-flash` ID.
     efforts: { low: "gemini-3.7-flash-low", medium: "gemini-3.7-flash-medium", high: "gemini-3.7-flash-high" },
     defaultEffort: "high",
     upstream: null,
+    refused: "Gemini runs on the operator's Google plan through Antigravity, never Cursor's metered pool; use agy:gemini-4-neon",
   }),
   family({
     name: "kimi-k3",
@@ -219,4 +234,5 @@ export const RELEASED_PAIRS = [
   { pair: "cursor:gemini-3.7-flash", family: "gemini-3.7-flash" },
   { pair: "claude:claude-haiku-5-5", family: "haiku-5-5" },
   { pair: "kimi:kimi-code/k3", family: "kimi-k3" },
+  { pair: "agy:gemini-4-neon", family: "gemini-4-neon" },
 ] as const satisfies readonly ReleasedPair<FamilyName>[];

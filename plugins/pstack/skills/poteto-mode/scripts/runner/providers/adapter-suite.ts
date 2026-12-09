@@ -82,8 +82,14 @@ export function adapterSuite(adapter: ProviderAdapter): void {
       });
     } else {
       it("passes each registered effort's CLI model ID and no other effort token", () => {
-        const families = REGISTRY.families.filter((entry) => entry.provider === adapter.id);
+        const registered = REGISTRY.families.filter((entry) => entry.provider === adapter.id);
+        const families = registered.filter((entry) => entry.refused === undefined);
         expect(families.length).toBeGreaterThan(0);
+        for (const family of registered.filter((entry) => entry.refused !== undefined)) {
+          for (const effort of effortsOf(family)) {
+            expect(() => argv({ model: family.model, effort })).toThrow(`${adapter.id}:${family.model} is refused`);
+          }
+        }
         for (const family of families) {
           for (const effort of effortsOf(family)) {
             const args = argv({ model: family.model, effort });

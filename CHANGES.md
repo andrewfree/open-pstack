@@ -5,6 +5,8 @@ This port applies the Cursor → Claude Code substitutions in skill bodies. Earl
 
 ## Unreleased
 
+- The runner registers Gemini 4 Neon on the Antigravity CLI (`agy:gemini-4-neon` at `low`, `medium`, `high` or `xhigh`, default `high`) and no longer registers `cursor:gemini-3.7-flash`. Gemini runs on the operator's Google plan through Antigravity, never through Cursor's metered pool. Cursor keeps `composer-2.5`; an unregistered Cursor model still runs only as a CLI model ID at the `default` effort.
+
 - Parent dispatch honors an existing T3 Kimi CLIProxy route only when the operator or applicable standing instructions explicitly select it. The guide keeps Kimi CLI as the default, requires live instance/model/effort discovery and retained completion records, and refuses unavailable or ambiguous targets without silent substitution. The conditional route is read-only; the runner, registry, generated catalog and Claude route guards are unchanged.
 
 - `AGENTS.md`'s merge policy and `.agents/run-these.md` say that Mergify and Unfret do not run on this fork, so an operator merges by hand once `local-ci` and `live-gate` pass on the head and no review thread is unresolved. Upstream's merge paragraph is kept as written for upstream. Agents had waited for a Mergify merge that never comes.

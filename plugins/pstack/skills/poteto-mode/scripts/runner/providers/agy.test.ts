@@ -42,6 +42,14 @@ describe("agy launch", () => {
     expect([unregistered.family, unregistered.cliModel]).toEqual([null, "gemini-3.7-flash"]);
   });
 
+  it("maps each Gemini 4 Neon effort to its listed variant ID and refuses max", () => {
+    for (const effort of ["low", "medium", "high", "xhigh"] as const) {
+      expect(lane({ model: "gemini-4-neon", effort }).cliModel).toBe(`gemini-4-neon-${effort}`);
+    }
+    expect(() => lane({ model: "gemini-4-neon", effort: "max" }))
+      .toThrow("effort max is not offered for agy:gemini-4-neon; choose one of: low, medium, high, xhigh");
+  });
+
   it("wraps the prompt in one stream-json user line", () => {
     const line = agy.launch.stdinEnvelope!("Read \"marker.txt\".\nReply exactly.\n");
     expect(line.endsWith("\n")).toBe(true);
@@ -73,6 +81,13 @@ describe("agy preflight", () => {
     for (const effort of ["low", "medium", "high"] as const) {
       expect(preflight(0, fixture("models-logged-in.txt"), "Fetching available models...\n", { effort }))
         .toEqual({ kind: "passed", evidence: `model gemini-3.8-flash-${effort} listed` });
+    }
+  });
+
+  it("passes each Gemini 4 Neon variant against agy 1.5.27's model list", () => {
+    for (const effort of ["low", "medium", "high", "xhigh"] as const) {
+      expect(preflight(0, fixture("models-logged-in-1.5.27.txt"), "", { model: "gemini-4-neon", effort }))
+        .toEqual({ kind: "passed", evidence: `model gemini-4-neon-${effort} listed` });
     }
   });
 

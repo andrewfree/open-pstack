@@ -84,6 +84,9 @@ export function resolveLane(request: LaneRequest): Lane {
     );
   }
   const family = match.kind === "unregistered" ? null : match.family;
+  if (family?.refused !== undefined) {
+    throw new UsageError(`${adapter.id}:${request.model} is refused: ${family.refused}`);
+  }
   const offered = match.kind === "kept"
     ? match.predecessor.efforts
     : family === null

@@ -102,6 +102,7 @@ describe("registry data", () => {
       ["deepseek-v4-pro", "max"],
       ["amp-deepseek-v4.1-flash", "default"],
       ["gemini-3.8-flash", "high"],
+      ["gemini-4-neon", "high"],
       ["composer-2.5", "default"],
       ["gemini-3.7-flash", "high"],
       ["kimi-k3", "max"],

@@ -3170,7 +3170,7 @@ ${OBSERVE}`);
 });
 
 describe("cursor lanes", () => {
-  const MODELS = "Available models\n\nauto - Auto (current, default)\ncomposer-2.5 - Composer 2.5\ngemini-3.7-flash-high - Gemini 3.7 Flash\n";
+  const MODELS = "Available models\n\nauto - Auto (current, default)\ncomposer-2.5 - Composer 2.5\n";
   const AUTH_REQUIRED = "Error: Authentication required. Run 'agent login', pass --api-key/--auth-token, or set CURSOR_API_KEY/CURSOR_AUTH_TOKEN.";
   const CURSOR_VARIABLES = ["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN", "CURSOR_API_ENDPOINT", "CURSOR_SANDBOX_POLICY_DIR", "CURSOR_CONFIG_DIR"];
 
@@ -3220,9 +3220,15 @@ emit({ type: "result", subtype: "success", is_error: false, result: "Reading the
     for (const name of CURSOR_VARIABLES) delete process.env[name];
   });
 
+  it("refuses a Cursor Gemini lane before launch", () => {
+    const input = cursorOptions("cursor-gemini", { model: "gemini-3.7-flash", effort: "high" });
+    expect(() => laneOf(input)).toThrow("cursor:gemini-3.7-flash is refused");
+    expect(existsSync(input.receiptPath)).toBe(false);
+  });
+
   for (const [parent, model, effort, cliModel] of [
     ["claude", "composer-2.5", "default", "composer-2.5"],
-    ["codex", "gemini-3.7-flash", "high", "gemini-3.7-flash-high"],
+    ["codex", "composer-2.5", "default", "composer-2.5"],
   ] as const) {
     it(`runs cursor:${model}@${effort} from a ${parent} parent in the run-owned config directory, on pinned argv`, async () => {
       fakeCursor(OBSERVE);

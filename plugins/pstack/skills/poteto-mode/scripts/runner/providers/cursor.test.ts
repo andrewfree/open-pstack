@@ -18,12 +18,12 @@ const preflight = (exitCode: number, stdout: string, stderr = "", request: Parti
 
 describe("cursor launch", () => {
   it("runs ask mode in the sandbox with the effort's model ID and no bypass flag", () => {
-    expect(cursor.launch.argv(lane({ model: "gemini-3.7-flash", effort: "high" }), testFacts(cursor))).toEqual([
+    expect(cursor.launch.argv(lane(), testFacts(cursor))).toEqual([
       "-p",
       "--output-format",
       "stream-json",
       "--model",
-      "gemini-3.7-flash-high",
+      "composer-2.5",
       "--mode",
       "ask",
       "--sandbox",
@@ -36,16 +36,17 @@ describe("cursor launch", () => {
     expect(cursor.executable).toBe("cursor-agent");
   });
 
-  it("maps each Gemini 3.7 Flash effort to its listed model ID", () => {
+  it("refuses every Gemini 3.7 Flash effort and points to Antigravity", () => {
     for (const effort of ["low", "medium", "high"] as const) {
-      expect(lane({ model: "gemini-3.7-flash", effort }).cliModel).toBe(`gemini-3.7-flash-${effort}`);
+      expect(() => lane({ model: "gemini-3.7-flash", effort }))
+        .toThrow("cursor:gemini-3.7-flash is refused: Gemini runs on the operator's Google plan through Antigravity");
     }
   });
 
   it("refuses an isolated-write lane and efforts a family does not list", () => {
     expect(() => lane({ mode: "isolated-write" }))
       .toThrow("provider cursor does not support isolated-write; it supports only: read-only");
-    expect(() => lane({ model: "gemini-3.7-flash", effort: "max" })).toThrow("choose one of: low, medium, high");
+    expect(() => lane({ effort: "high" })).toThrow("effort high is not offered for cursor:composer-2.5; choose one of: default");
   });
 
   it("writes the lockdown config into the run-owned CURSOR_CONFIG_DIR and passes only the two login names", () => {
@@ -71,8 +72,6 @@ describe("cursor launch", () => {
 describe("cursor preflight", () => {
   it("passes only when the lane's model ID starts a listed line, with fixed evidence", () => {
     expect(preflight(0, fixture("models-logged-in.txt"))).toEqual({ kind: "passed", evidence: "model composer-2.5 listed" });
-    expect(preflight(0, fixture("models-logged-in.txt"), "", { model: "gemini-3.7-flash", effort: "high" }))
-      .toEqual({ kind: "passed", evidence: "model gemini-3.7-flash-high listed" });
   });
 
   it("reads a model list without the ID as an unavailable model", () => {

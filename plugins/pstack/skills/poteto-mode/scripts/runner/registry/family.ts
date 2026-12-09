@@ -18,6 +18,7 @@ interface FamilyCommon<P extends ProviderId> {
   readonly defaultEffort: Effort;
   readonly upstream: string | null;
   readonly rolling?: RollingAlias;
+  readonly refused?: string;
 }
 
 type ModelIds = { readonly [E in Effort]?: string };
