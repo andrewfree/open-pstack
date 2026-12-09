@@ -23,12 +23,12 @@ Model and provider facts for [`provider-dispatch.md`](provider-dispatch.md), whi
 | deepseek-v4-pro | DeepSeek V4 Pro (dsh) | dsh | deepseek-v4-pro | max | low high max | - | optional | - |
 | amp-deepseek-v4.1-flash | DeepSeek V4.1 Flash (Amp) | amp | deepseek-v4.1-flash | default | default | - | optional | - |
 | gemini-3.8-flash | Gemini 3.8 Flash (Antigravity) | agy | gemini-3.8-flash | high | low medium high | - | optional | - |
-| gemini-4-neon | Gemini 4 Neon (Antigravity) | agy | gemini-4-neon | high | low medium high xhigh | - | optional | - |
 | composer-2.5 | Composer 2.5 (Cursor) | cursor | composer-2.5 | default | default | - | optional | - |
 | gemini-3.7-flash | Gemini 3.7 Flash (Cursor) | cursor | gemini-3.7-flash | high | low medium high | - | refused | - |
 | kimi-k3 | Kimi K3 | kimi | kimi-code/k3 | max | low high max | - | optional | - |
+| gemini-4-neon | Gemini 4 Neon (Antigravity) | agy | gemini-4-neon | high | low medium high xhigh | - | optional | gemini-4-neon-xhigh |
 
-A family is `refused` when a refused route below matches it, `default` when a role default names it, and `optional` otherwise. A Claude-native agent exists for each selectable effort of a Claude family.
+A family is `refused` when a refused route below matches it, `default` when a role default names it, and `optional` otherwise. A Claude-native agent exists for each selectable effort of a Claude family that is not refused.
 
 Effort in the model ID: for these families the effort selects the CLI model, and argv carries no effort flag.
 
@@ -42,11 +42,11 @@ Effort in the model ID: for these families the effort selects the CLI model, and
 | gemini-3.8-flash | low | `gemini-3.8-flash-low` |
 | gemini-3.8-flash | medium | `gemini-3.8-flash-medium` |
 | gemini-3.8-flash | high | `gemini-3.8-flash-high` |
+| composer-2.5 | default | `composer-2.5` |
 | gemini-4-neon | low | `gemini-4-neon-low` |
 | gemini-4-neon | medium | `gemini-4-neon-medium` |
 | gemini-4-neon | high | `gemini-4-neon-high` |
 | gemini-4-neon | xhigh | `gemini-4-neon-xhigh` |
-| composer-2.5 | default | `composer-2.5` |
 
 ## Refused routes
 

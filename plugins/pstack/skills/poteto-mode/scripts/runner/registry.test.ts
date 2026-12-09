@@ -117,10 +117,10 @@ describe("registry data", () => {
       ["deepseek-v4-pro", "max"],
       ["amp-deepseek-v4.1-flash", "default"],
       ["gemini-3.8-flash", "high"],
-      ["gemini-4-neon", "high"],
       ["composer-2.5", "default"],
       ["gemini-3.7-flash", "high"],
       ["kimi-k3", "max"],
+      ["gemini-4-neon", "high"],
     ]);
     expect(REGISTRY.families.filter((entry) => entry.provider === "claude").map((entry) => [entry.name, entry.model]))
       .toEqual([["fable", "fable"], ["opus", "opus"], ["sonnet", "sonnet"], ["opus-5-5", "claude-opus-5-5"], ["haiku-5-5", "claude-haiku-5-5"]]);

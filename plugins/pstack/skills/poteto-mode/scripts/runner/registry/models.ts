@@ -147,21 +147,6 @@ export const FAMILIES = [
     upstream: null,
   }),
   family({
-    name: "gemini-4-neon",
-    label: "Gemini 4 Neon (Antigravity)",
-    provider: "agy",
-    model: "gemini-4-neon",
-    // `agy models`, Antigravity CLI 1.5.27.
-    efforts: {
-      low: "gemini-4-neon-low",
-      medium: "gemini-4-neon-medium",
-      high: "gemini-4-neon-high",
-      xhigh: "gemini-4-neon-xhigh",
-    },
-    defaultEffort: "high",
-    upstream: null,
-  }),
-  family({
     name: "composer-2.5",
     label: "Composer 2.5 (Cursor)",
     provider: "cursor",
@@ -175,6 +160,7 @@ export const FAMILIES = [
     label: "Gemini 3.7 Flash (Cursor)",
     provider: "cursor",
     model: "gemini-3.7-flash",
+    // `cursor-agent models`, Cursor CLI 2026.10.14-0f9edde. There is no bare `gemini-3.7-flash` ID.
     efforts: { low: "gemini-3.7-flash-low", medium: "gemini-3.7-flash-medium", high: "gemini-3.7-flash-high" },
     defaultEffort: "high",
     upstream: null,
@@ -187,6 +173,16 @@ export const FAMILIES = [
     efforts: ["low", "high", "max"],
     defaultEffort: "max",
     upstream: null,
+  }),
+  family({
+    name: "gemini-4-neon",
+    label: "Gemini 4 Neon (Antigravity)",
+    provider: "agy",
+    model: "gemini-4-neon",
+    // `agy models`, Antigravity CLI 1.5.21. There is no bare `gemini-4-neon` ID.
+    efforts: { low: "gemini-4-neon-low", medium: "gemini-4-neon-medium", high: "gemini-4-neon-high", xhigh: "gemini-4-neon-xhigh" },
+    defaultEffort: "high",
+    upstream: "gemini-4-neon-xhigh",
   }),
 ] as const;
 export type FamilyName = (typeof FAMILIES)[number]["name"];

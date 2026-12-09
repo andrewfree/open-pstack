@@ -46,6 +46,7 @@ describe("cursor launch", () => {
       { model: "gemini-3.7-flash-high", effort: "default" },
       { model: "gemini-4-neon", effort: "default" },
       { model: "Gemini-4-Neon-High", effort: "default" },
+      { model: " gemini-3.7-flash ", effort: "high" },
     ];
     for (const request of refused) {
       expect(() => lane(request)).toThrow(`cursor:${request.model} is refused: Gemini runs on the operator's Google plan through Antigravity`);

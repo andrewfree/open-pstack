@@ -85,7 +85,7 @@ export function renderCatalog(registry: Registry): GeneratedFile {
       ])
     ),
     "",
-    "A family is `refused` when a refused route below matches it, `default` when a role default names it, and `optional` otherwise. A Claude-native agent exists for each selectable effort of a Claude family.",
+    "A family is `refused` when a refused route below matches it, `default` when a role default names it, and `optional` otherwise. A Claude-native agent exists for each selectable effort of a Claude family that is not refused.",
     "",
     "Effort in the model ID: for these families the effort selects the CLI model, and argv carries no effort flag.",
     "",

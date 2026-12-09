@@ -32,7 +32,7 @@ export const REGISTRY: Registry = {
 };
 
 export function refusalOf(provider: string, model: string, routes = REGISTRY.refusedRoutes): string | null {
-  const id = model.toLowerCase();
+  const id = model.trim().toLowerCase();
   return routes.find((route) => route.provider === provider && id.startsWith(route.modelPrefix))?.reason ?? null;
 }
 
@@ -86,7 +86,7 @@ export function resolveLane(request: LaneRequest): Lane {
     throw new UsageError(`provider must be one of: ${REGISTRY.adapters.map((entry) => entry.id).join(", ")}`);
   }
   if (request.model.trim().length === 0) throw new UsageError("model is required");
-  const refusal = refusalOf(adapter.id, request.model);
+  const refusal = refusalOf(adapter.id, request.model.trim());
   if (refusal !== null) throw new UsageError(`${adapter.id}:${request.model} is refused: ${refusal}`);
   const effort = oneOf("effort", request.effort, EFFORTS);
   if (adapter.id === parent) {
