@@ -36,11 +36,22 @@ describe("cursor launch", () => {
     expect(cursor.executable).toBe("cursor-agent");
   });
 
-  it("refuses every Gemini 3.7 Flash effort and points to Antigravity", () => {
-    for (const effort of ["low", "medium", "high"] as const) {
-      expect(() => lane({ model: "gemini-3.7-flash", effort }))
-        .toThrow("cursor:gemini-3.7-flash is refused: Gemini runs on the operator's Google plan through Antigravity");
+  it("refuses every Gemini model, registered or not, and points to Antigravity", () => {
+    const refused = [
+      ...(["low", "medium", "high"] as const).map((effort) => ({ model: "gemini-3.7-flash", effort })),
+      { model: "gemini-3.7-flash-high", effort: "default" },
+      { model: "gemini-4-neon", effort: "default" },
+      { model: "Gemini-4-Neon-High", effort: "default" },
+    ];
+    for (const request of refused) {
+      expect(() => lane(request)).toThrow(`cursor:${request.model} is refused: Gemini runs on the operator's Google plan through Antigravity`);
     }
+  });
+
+  it("passes the lane's CLI model ID, not its family slug", () => {
+    const args = cursor.launch.argv({ ...lane(), cliModel: "composer-2.5-variant" }, testFacts(cursor));
+    expect(args).toContain("composer-2.5-variant");
+    expect(args).not.toContain("composer-2.5");
   });
 
   it("refuses an isolated-write lane and efforts a family does not list", () => {

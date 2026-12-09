@@ -18,7 +18,6 @@ interface FamilyCommon<P extends ProviderId> {
   readonly defaultEffort: Effort;
   readonly upstream: string | null;
   readonly rolling?: RollingAlias;
-  readonly refused?: string;
 }
 
 type ModelIds = { readonly [E in Effort]?: string };
@@ -43,6 +42,12 @@ export type LaneDefault<F extends string> = F | "inherit-parent" | "auto";
 export interface RoleDefault<F extends string = string> {
   readonly role: string;
   readonly lanes: readonly LaneDefault<F>[];
+}
+
+export interface RefusedRoute {
+  readonly provider: ProviderId;
+  readonly modelPrefix: string;
+  readonly reason: string;
 }
 
 export interface ReleasedPair<F extends string = string> {

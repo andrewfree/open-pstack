@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { LaunchFacts, ProviderAdapter } from "../registry/contract.ts";
-import { effortsOf, type Lane, type LaneRequest, modelIds, REGISTRY, resolveLane } from "../registry/index.ts";
+import { effortsOf, type Lane, type LaneRequest, modelIds, refusalOf, REGISTRY, resolveLane } from "../registry/index.ts";
 import { ACCESS_KINDS, type AccessKind, PARENTS, type Parent } from "../types.ts";
 
 const BYPASS_TOKENS = [
@@ -83,9 +83,9 @@ export function adapterSuite(adapter: ProviderAdapter): void {
     } else {
       it("passes each registered effort's CLI model ID and no other effort token", () => {
         const registered = REGISTRY.families.filter((entry) => entry.provider === adapter.id);
-        const families = registered.filter((entry) => entry.refused === undefined);
+        const families = registered.filter((entry) => refusalOf(entry.provider, entry.model) === null);
         expect(families.length).toBeGreaterThan(0);
-        for (const family of registered.filter((entry) => entry.refused !== undefined)) {
+        for (const family of registered.filter((entry) => refusalOf(entry.provider, entry.model) !== null)) {
           for (const effort of effortsOf(family)) {
             expect(() => argv({ model: family.model, effort })).toThrow(`${adapter.id}:${family.model} is refused`);
           }

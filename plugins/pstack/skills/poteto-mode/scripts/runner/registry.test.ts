@@ -7,6 +7,7 @@ import {
   defaultDescriptor,
   effortsOf,
   type LaneRequest,
+  refusalOf,
   REGISTRY,
   resolveLane,
   resolveModel,
@@ -61,6 +62,12 @@ describe("registry data", () => {
       const at = pair.indexOf(":");
       expect([pair, familyOf(pair.slice(0, at), pair.slice(at + 1))]).toEqual([pair, family]);
     }
+  });
+
+  it("names no refused family in a role default", () => {
+    const refused = REGISTRY.families.filter((entry) => refusalOf(entry.provider, entry.model) !== null).map((entry) => entry.name);
+    expect(refused).toEqual(["gemini-3.7-flash"]);
+    expect(REGISTRY.roleDefaults.flatMap((entry) => entry.lanes).filter((lane) => refused.includes(lane))).toEqual([]);
   });
 
   it("lists every role-default pair as a released pair", () => {

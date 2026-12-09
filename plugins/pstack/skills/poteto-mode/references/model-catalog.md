@@ -25,10 +25,10 @@ Model and provider facts for [`provider-dispatch.md`](provider-dispatch.md), whi
 | gemini-3.8-flash | Gemini 3.8 Flash (Antigravity) | agy | gemini-3.8-flash | high | low medium high | - | optional | - |
 | gemini-4-neon | Gemini 4 Neon (Antigravity) | agy | gemini-4-neon | high | low medium high xhigh | - | optional | - |
 | composer-2.5 | Composer 2.5 (Cursor) | cursor | composer-2.5 | default | default | - | optional | - |
-| gemini-3.7-flash | Gemini 3.7 Flash (Cursor, refused) | cursor | gemini-3.7-flash | high | low medium high | - | optional | - |
+| gemini-3.7-flash | Gemini 3.7 Flash (Cursor) | cursor | gemini-3.7-flash | high | low medium high | - | refused | - |
 | kimi-k3 | Kimi K3 | kimi | kimi-code/k3 | max | low high max | - | optional | - |
 
-A family is `default` when a role default names it and `optional` otherwise. A Claude-native agent exists for each selectable effort of a Claude family.
+A family is `refused` when a refused route below matches it, `default` when a role default names it, and `optional` otherwise. A Claude-native agent exists for each selectable effort of a Claude family.
 
 Effort in the model ID: for these families the effort selects the CLI model, and argv carries no effort flag.
 
@@ -47,9 +47,14 @@ Effort in the model ID: for these families the effort selects the CLI model, and
 | gemini-4-neon | high | `gemini-4-neon-high` |
 | gemini-4-neon | xhigh | `gemini-4-neon-xhigh` |
 | composer-2.5 | default | `composer-2.5` |
-| gemini-3.7-flash | low | `gemini-3.7-flash-low` |
-| gemini-3.7-flash | medium | `gemini-3.7-flash-medium` |
-| gemini-3.7-flash | high | `gemini-3.7-flash-high` |
+
+## Refused routes
+
+The runner refuses these before launch, with a usage error (exit 64) and no receipt, for registered and unregistered models alike.
+
+| Provider | Model prefix | Reason |
+| --- | --- | --- |
+| cursor | `gemini-` | Gemini runs on the operator's Google plan through Antigravity, never Cursor's metered pool; use agy:gemini-4-neon |
 
 ## Kept predecessors and normalization
 

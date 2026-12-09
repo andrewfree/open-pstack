@@ -16,6 +16,8 @@ A rolling alias, such as `opus`, names a family whose CLI resolves it to the lat
 
 A descriptor whose `(provider, model)` matches no matrix row, kept predecessor, or rolling-alias revision is an unregistered pair. It runs unchanged on an external route, on Codex's native route, and on the [T3 Claude Agent route](#the-t3-claude-agent-route) when the selected instance's catalog lists it. A Claude-native route needs a generated agent, so an unregistered Claude model on a Claude Code parent is a dropout. Never guess a replacement.
 
+A descriptor that a catalog refused route matches is a dropout before launch: the runner exits 64 with no receipt. Record it with the catalog's reason. The reason may name the route to use instead; only the operator changes the sheet, and the parent never substitutes that route on its own.
+
 ## Read-time normalization
 
 Match each configured descriptor before choosing a route, in this order: an exact model-matrix row, then a kept predecessor, then a rolling-alias revision. A model that is its own matrix row, such as a registered exact pin, is never normalized. If a provider-qualified model matches no matrix row or kept predecessor and is a versioned predecessor of a rolling alias in the catalog, replace that model component in memory with the alias. Preserve provider, effort, role, and lane order. Use only the normalized descriptor for native dispatch or runner argv. Never pass the versioned predecessor to Claude.

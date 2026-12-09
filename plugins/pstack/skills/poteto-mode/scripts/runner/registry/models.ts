@@ -1,4 +1,4 @@
-import { family, type ReleasedPair, type RoleDefault } from "./family.ts";
+import { family, type RefusedRoute, type ReleasedPair, type RoleDefault } from "./family.ts";
 
 const UP_TO_MAX = ["low", "medium", "high", "xhigh", "max"] as const;
 const UP_TO_ULTRA = [...UP_TO_MAX, "ultra"] as const;
@@ -172,13 +172,12 @@ export const FAMILIES = [
   }),
   family({
     name: "gemini-3.7-flash",
-    label: "Gemini 3.7 Flash (Cursor, refused)",
+    label: "Gemini 3.7 Flash (Cursor)",
     provider: "cursor",
     model: "gemini-3.7-flash",
     efforts: { low: "gemini-3.7-flash-low", medium: "gemini-3.7-flash-medium", high: "gemini-3.7-flash-high" },
     defaultEffort: "high",
     upstream: null,
-    refused: "Gemini runs on the operator's Google plan through Antigravity, never Cursor's metered pool; use agy:gemini-4-neon",
   }),
   family({
     name: "kimi-k3",
@@ -210,6 +209,10 @@ export const ROLE_DEFAULTS = [
   { role: "architect runners", lanes: PANEL },
   { role: "interrogate reviewers", lanes: PANEL },
 ] as const satisfies readonly RoleDefault<FamilyName>[];
+
+export const REFUSED_ROUTES = [
+  { provider: "cursor", modelPrefix: "gemini-", reason: "Gemini runs on the operator's Google plan through Antigravity, never Cursor's metered pool; use agy:gemini-4-neon" },
+] as const satisfies readonly RefusedRoute[];
 
 export const RELEASED_PAIRS = [
   { pair: "claude:claude-fable-5", family: "fable" },

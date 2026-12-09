@@ -1,7 +1,15 @@
 import { ACCESS_MODES, EFFORTS, PARENTS, type Parent, UsageError, WRITER_SANDBOXES } from "../types.ts";
 import { access, accessKind, isRevision, type Lane, type ProviderAdapter } from "./contract.ts";
-import { effortsOf, type FamilyEntry, type KeptPredecessor, modelIds, type ReleasedPair, type RoleDefault } from "./family.ts";
-import { FAMILIES, type FamilyName, RELEASED_PAIRS, ROLE_DEFAULTS } from "./models.ts";
+import {
+  effortsOf,
+  type FamilyEntry,
+  type KeptPredecessor,
+  modelIds,
+  type RefusedRoute,
+  type ReleasedPair,
+  type RoleDefault,
+} from "./family.ts";
+import { FAMILIES, type FamilyName, REFUSED_ROUTES, RELEASED_PAIRS, ROLE_DEFAULTS } from "./models.ts";
 import { ADAPTERS } from "./providers.ts";
 
 export type { Lane, LaunchFacts, ParseResult } from "./contract.ts";
@@ -13,13 +21,20 @@ export interface Registry {
   readonly adapters: readonly ProviderAdapter[];
   readonly roleDefaults: readonly RoleDefault<FamilyName>[];
   readonly releasedPairs: readonly ReleasedPair<FamilyName>[];
+  readonly refusedRoutes: readonly RefusedRoute[];
 }
 export const REGISTRY: Registry = {
   families: FAMILIES,
   adapters: ADAPTERS,
   roleDefaults: ROLE_DEFAULTS,
   releasedPairs: RELEASED_PAIRS,
+  refusedRoutes: REFUSED_ROUTES,
 };
+
+export function refusalOf(provider: string, model: string, routes = REGISTRY.refusedRoutes): string | null {
+  const id = model.toLowerCase();
+  return routes.find((route) => route.provider === provider && id.startsWith(route.modelPrefix))?.reason ?? null;
+}
 
 export interface LaneRequest {
   readonly parent: string;
@@ -71,6 +86,8 @@ export function resolveLane(request: LaneRequest): Lane {
     throw new UsageError(`provider must be one of: ${REGISTRY.adapters.map((entry) => entry.id).join(", ")}`);
   }
   if (request.model.trim().length === 0) throw new UsageError("model is required");
+  const refusal = refusalOf(adapter.id, request.model);
+  if (refusal !== null) throw new UsageError(`${adapter.id}:${request.model} is refused: ${refusal}`);
   const effort = oneOf("effort", request.effort, EFFORTS);
   if (adapter.id === parent) {
     throw new UsageError(
@@ -84,9 +101,6 @@ export function resolveLane(request: LaneRequest): Lane {
     );
   }
   const family = match.kind === "unregistered" ? null : match.family;
-  if (family?.refused !== undefined) {
-    throw new UsageError(`${adapter.id}:${request.model} is refused: ${family.refused}`);
-  }
   const offered = match.kind === "kept"
     ? match.predecessor.efforts
     : family === null
