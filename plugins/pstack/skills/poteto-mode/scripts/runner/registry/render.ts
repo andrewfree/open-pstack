@@ -79,7 +79,7 @@ export function renderCatalog(registry: Registry): GeneratedFile {
         family.model,
         family.defaultEffort,
         effortsOf(family).join(" "),
-        family.provider === "claude" ? code(`pstack-${family.name}-<effort>`) : "-",
+        family.provider === "claude" && !refused(family) ? code(`pstack-${family.name}-<effort>`) : "-",
         refused(family) ? "refused" : named.has(family.name) ? "default" : "optional",
         family.upstream ?? "-",
       ])
@@ -177,7 +177,10 @@ export function renderCatalog(registry: Registry): GeneratedFile {
 }
 
 export function renderNativeAgents(registry: Registry): readonly GeneratedFile[] {
-  return registry.families.filter((family) => family.provider === "claude").flatMap((family) =>
+  const launchable = registry.families.filter((family) =>
+    family.provider === "claude" && refusalOf(family.provider, family.model, registry.refusedRoutes) === null
+  );
+  return launchable.flatMap((family) =>
     effortsOf(family).map((effort) => {
       const name = `pstack-${family.name}-${effort}`;
       return {

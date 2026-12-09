@@ -17,7 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { childEnvironment, discoverSharedGitDir, runLane } from "./run.ts";
 import { main } from "./cli.ts";
-import { type LaneRequest, REGISTRY, resolveLane } from "./registry/index.ts";
+import { type LaneRequest, refusalOf, REGISTRY, resolveLane } from "./registry/index.ts";
 import { access, type Lane, type ProviderAdapter } from "./registry/contract.ts";
 import { devin } from "./providers/devin.ts";
 import { opencode } from "./providers/opencode.ts";
@@ -2382,7 +2382,8 @@ describe("childEnvironment", () => {
       .filter((adapter) => adapter.environment(access("read-only"), "/sidecar").kind === "allowlist");
     expect(allowlisted.map((adapter) => adapter.id).sort()).toEqual(Object.keys(expected).sort());
     for (const adapter of allowlisted) {
-      const family = REGISTRY.families.find((entry) => entry.provider === adapter.id)!;
+      const family = REGISTRY.families
+        .find((entry) => entry.provider === adapter.id && refusalOf(entry.provider, entry.model) === null)!;
       expect(Object.keys(expected[adapter.id]!)).toEqual([...adapter.launch.supports]);
       for (const kind of adapter.launch.supports) {
         const lane = laneOf({

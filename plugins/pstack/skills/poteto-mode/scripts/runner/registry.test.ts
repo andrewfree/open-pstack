@@ -64,6 +64,14 @@ describe("registry data", () => {
     }
   });
 
+  it("gives every refused route a provider, a model prefix and a reason", () => {
+    expect(REGISTRY.refusedRoutes.length).toBeGreaterThan(0);
+    for (const route of REGISTRY.refusedRoutes) {
+      expect(REGISTRY.adapters.map((adapter) => adapter.id)).toContain(route.provider);
+      expect([route.modelPrefix.trim().length > 0, route.reason.trim().length > 0]).toEqual([true, true]);
+    }
+  });
+
   it("names no refused family in a role default", () => {
     const refused = REGISTRY.families.filter((entry) => refusalOf(entry.provider, entry.model) !== null).map((entry) => entry.name);
     expect(refused).toEqual(["gemini-3.7-flash"]);

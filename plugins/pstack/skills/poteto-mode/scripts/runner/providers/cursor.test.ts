@@ -39,6 +39,10 @@ describe("cursor launch", () => {
   it("refuses every Gemini model, registered or not, and points to Antigravity", () => {
     const refused = [
       ...(["low", "medium", "high"] as const).map((effort) => ({ model: "gemini-3.7-flash", effort })),
+      { model: "gemini-3.7-flash", effort: "default" },
+      { model: "gemini-3.7-flash", effort: "max" },
+      { model: "gemini-3.7-flash-low", effort: "default" },
+      { model: "gemini-3.7-flash-medium", effort: "default" },
       { model: "gemini-3.7-flash-high", effort: "default" },
       { model: "gemini-4-neon", effort: "default" },
       { model: "Gemini-4-Neon-High", effort: "default" },
