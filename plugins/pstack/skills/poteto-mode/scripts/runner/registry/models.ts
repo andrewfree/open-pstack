@@ -1,4 +1,4 @@
-import { family, type ReleasedPair, type RoleDefault } from "./family.ts";
+import { family, type RefusedRoute, type ReleasedPair, type RoleDefault } from "./family.ts";
 
 const UP_TO_MAX = ["low", "medium", "high", "xhigh", "max"] as const;
 const UP_TO_ULTRA = [...UP_TO_MAX, "ultra"] as const;
@@ -174,6 +174,16 @@ export const FAMILIES = [
     defaultEffort: "max",
     upstream: null,
   }),
+  family({
+    name: "gemini-4-neon",
+    label: "Gemini 4 Neon (Antigravity)",
+    provider: "agy",
+    model: "gemini-4-neon",
+    // `agy models`, Antigravity CLI 1.5.21. There is no bare `gemini-4-neon` ID.
+    efforts: { low: "gemini-4-neon-low", medium: "gemini-4-neon-medium", high: "gemini-4-neon-high", xhigh: "gemini-4-neon-xhigh" },
+    defaultEffort: "high",
+    upstream: "gemini-4-neon-xhigh",
+  }),
 ] as const;
 export type FamilyName = (typeof FAMILIES)[number]["name"];
 
@@ -195,6 +205,10 @@ export const ROLE_DEFAULTS = [
   { role: "architect runners", lanes: PANEL },
   { role: "interrogate reviewers", lanes: PANEL },
 ] as const satisfies readonly RoleDefault<FamilyName>[];
+
+export const REFUSED_ROUTES = [
+  { provider: "cursor", modelPrefix: "gemini-", reason: "Gemini runs on the operator's Google plan through Antigravity, never Cursor's metered pool; use agy:gemini-4-neon" },
+] as const satisfies readonly RefusedRoute[];
 
 export const RELEASED_PAIRS = [
   { pair: "claude:claude-fable-5", family: "fable" },
@@ -219,4 +233,5 @@ export const RELEASED_PAIRS = [
   { pair: "cursor:gemini-3.7-flash", family: "gemini-3.7-flash" },
   { pair: "claude:claude-haiku-5-5", family: "haiku-5-5" },
   { pair: "kimi:kimi-code/k3", family: "kimi-k3" },
+  { pair: "agy:gemini-4-neon", family: "gemini-4-neon" },
 ] as const satisfies readonly ReleasedPair<FamilyName>[];

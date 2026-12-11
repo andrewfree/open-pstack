@@ -83,6 +83,15 @@ describe("runner CLI parsing", () => {
     );
   });
 
+  it("refuses a Cursor Gemini lane with a usage error before launch", async () => {
+    let stderr = "";
+    const args = argv().map((value) =>
+      value === "codex" ? "cursor" : value === "gpt-5.6-sol" ? "gemini-3.7-flash" : value === "max" ? "high" : value
+    );
+    expect(await main(args, Date.now(), { stdout: () => {}, stderr: (value) => { stderr += value; } })).toBe(64);
+    expect(stderr).toStartWith("error: cursor:gemini-3.7-flash is refused: Gemini runs on the operator's Google plan through Antigravity");
+  });
+
   it("refuses an unnormalized Claude revision with a usage error", async () => {
     let stderr = "";
     const args = argv().map((value) =>

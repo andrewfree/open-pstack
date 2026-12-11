@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { LaunchFacts, ProviderAdapter } from "../registry/contract.ts";
-import { effortsOf, type Lane, type LaneRequest, modelIds, REGISTRY, resolveLane } from "../registry/index.ts";
-import { ACCESS_KINDS, type AccessKind, PARENTS, type Parent } from "../types.ts";
+import { effortsOf, type Lane, type LaneRequest, modelIds, refusalOf, REGISTRY, resolveLane } from "../registry/index.ts";
+import { ACCESS_KINDS, type AccessKind, EFFORTS, PARENTS, type Parent } from "../types.ts";
 
 const BYPASS_TOKENS = [
   "danger-full-access",
@@ -82,7 +82,8 @@ export function adapterSuite(adapter: ProviderAdapter): void {
       });
     } else {
       it("passes each registered effort's CLI model ID and no other effort token", () => {
-        const families = REGISTRY.families.filter((entry) => entry.provider === adapter.id);
+        const families = REGISTRY.families
+          .filter((entry) => entry.provider === adapter.id && refusalOf(entry.provider, entry.model) === null);
         expect(families.length).toBeGreaterThan(0);
         for (const family of families) {
           for (const effort of effortsOf(family)) {
@@ -95,6 +96,16 @@ export function adapterSuite(adapter: ProviderAdapter): void {
         expect(() => lane({ effort: "max" })).toThrow("effort max is not offered");
       });
     }
+
+    it("refuses every registered family a refused route matches, at every effort, with the route's reason", () => {
+      for (const family of REGISTRY.families.filter((entry) => entry.provider === adapter.id)) {
+        const reason = refusalOf(family.provider, family.model);
+        if (reason === null) continue;
+        for (const effort of EFFORTS) {
+          expect(() => argv({ model: family.model, effort })).toThrow(`${adapter.id}:${family.model} is refused: ${reason}`);
+        }
+      }
+    });
 
     it("delivers the prompt one way only", () => {
       for (const kind of adapter.launch.supports) {

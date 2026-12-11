@@ -18,12 +18,12 @@ const preflight = (exitCode: number, stdout: string, stderr = "", request: Parti
 
 describe("cursor launch", () => {
   it("runs ask mode in the sandbox with the effort's model ID and no bypass flag", () => {
-    expect(cursor.launch.argv(lane({ model: "gemini-3.7-flash", effort: "high" }), testFacts(cursor))).toEqual([
+    expect(cursor.launch.argv(lane(), testFacts(cursor))).toEqual([
       "-p",
       "--output-format",
       "stream-json",
       "--model",
-      "gemini-3.7-flash-high",
+      "composer-2.5",
       "--mode",
       "ask",
       "--sandbox",
@@ -36,16 +36,33 @@ describe("cursor launch", () => {
     expect(cursor.executable).toBe("cursor-agent");
   });
 
-  it("maps each Gemini 3.7 Flash effort to its listed model ID", () => {
-    for (const effort of ["low", "medium", "high"] as const) {
-      expect(lane({ model: "gemini-3.7-flash", effort }).cliModel).toBe(`gemini-3.7-flash-${effort}`);
+  it("refuses every Gemini model, registered or not, and points to Antigravity", () => {
+    const refused = [
+      ...(["low", "medium", "high"] as const).map((effort) => ({ model: "gemini-3.7-flash", effort })),
+      { model: "gemini-3.7-flash", effort: "default" },
+      { model: "gemini-3.7-flash", effort: "max" },
+      { model: "gemini-3.7-flash-low", effort: "default" },
+      { model: "gemini-3.7-flash-medium", effort: "default" },
+      { model: "gemini-3.7-flash-high", effort: "default" },
+      { model: "gemini-4-neon", effort: "default" },
+      { model: "Gemini-4-Neon-High", effort: "default" },
+      { model: " gemini-3.7-flash ", effort: "high" },
+    ];
+    for (const request of refused) {
+      expect(() => lane(request)).toThrow(`cursor:${request.model} is refused: Gemini runs on the operator's Google plan through Antigravity`);
     }
+  });
+
+  it("passes the lane's CLI model ID, not its family slug", () => {
+    const args = cursor.launch.argv({ ...lane(), cliModel: "composer-2.5-variant" }, testFacts(cursor));
+    expect(args).toContain("composer-2.5-variant");
+    expect(args).not.toContain("composer-2.5");
   });
 
   it("refuses an isolated-write lane and efforts a family does not list", () => {
     expect(() => lane({ mode: "isolated-write" }))
       .toThrow("provider cursor does not support isolated-write; it supports only: read-only");
-    expect(() => lane({ model: "gemini-3.7-flash", effort: "max" })).toThrow("choose one of: low, medium, high");
+    expect(() => lane({ effort: "high" })).toThrow("effort high is not offered for cursor:composer-2.5; choose one of: default");
   });
 
   it("writes the lockdown config into the run-owned CURSOR_CONFIG_DIR and passes only the two login names", () => {
@@ -71,8 +88,6 @@ describe("cursor launch", () => {
 describe("cursor preflight", () => {
   it("passes only when the lane's model ID starts a listed line, with fixed evidence", () => {
     expect(preflight(0, fixture("models-logged-in.txt"))).toEqual({ kind: "passed", evidence: "model composer-2.5 listed" });
-    expect(preflight(0, fixture("models-logged-in.txt"), "", { model: "gemini-3.7-flash", effort: "high" }))
-      .toEqual({ kind: "passed", evidence: "model gemini-3.7-flash-high listed" });
   });
 
   it("reads a model list without the ID as an unavailable model", () => {

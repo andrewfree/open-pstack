@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { ACCESS_MODES, PARENTS, type Parent } from "../types.ts";
 import { appRoute } from "./app-routes.ts";
 import { access, type EnvPolicy, type ProviderAdapter } from "./contract.ts";
-import { defaultDescriptor, effortsOf, modelIds, REGISTRY, type Registry } from "./index.ts";
+import { defaultDescriptor, effortsOf, modelIds, refusalOf, REGISTRY, type Registry } from "./index.ts";
 
 export interface GeneratedFile {
   readonly path: string;
@@ -58,6 +58,8 @@ const list = (items: readonly string[]): string => items.length === 0 ? "none" :
 
 export function renderCatalog(registry: Registry): GeneratedFile {
   const named = new Set<string>(registry.roleDefaults.flatMap((entry) => entry.lanes));
+  const refused = (family: Registry["families"][number]): boolean =>
+    refusalOf(family.provider, family.model, registry.refusedRoutes) !== null;
   const parents = Object.keys(PARENTS) as Parent[];
   const lines = [
     `<!-- Generated from registry/models.ts and registry/providers.ts; do not edit. ${WRITE_HINT} -->`,
@@ -77,22 +79,31 @@ export function renderCatalog(registry: Registry): GeneratedFile {
         family.model,
         family.defaultEffort,
         effortsOf(family).join(" "),
-        family.provider === "claude" ? code(`pstack-${family.name}-<effort>`) : "-",
-        named.has(family.name) ? "default" : "optional",
+        family.provider === "claude" && !refused(family) ? code(`pstack-${family.name}-<effort>`) : "-",
+        refused(family) ? "refused" : named.has(family.name) ? "default" : "optional",
         family.upstream ?? "-",
       ])
     ),
     "",
-    "A family is `default` when a role default names it and `optional` otherwise. A Claude-native agent exists for each selectable effort of a Claude family.",
+    "A family is `refused` when a refused route below matches it, `default` when a role default names it, and `optional` otherwise. A Claude-native agent exists for each selectable effort of a Claude family that is not refused.",
     "",
     "Effort in the model ID: for these families the effort selects the CLI model, and argv carries no effort flag.",
     "",
     ...table(
       ["Family", "Effort", "CLI model"],
-      registry.families.flatMap((family) => effortsOf(family).flatMap((effort) => {
+      registry.families.filter((family) => !refused(family)).flatMap((family) => effortsOf(family).flatMap((effort) => {
         const id = modelIds(family)?.[effort];
         return id === undefined ? [] : [[family.name, effort, code(id)]];
       }))
+    ),
+    "",
+    "## Refused routes",
+    "",
+    "The runner refuses these before launch, with a usage error (exit 64) and no receipt, for registered and unregistered models alike.",
+    "",
+    ...table(
+      ["Provider", "Model prefix", "Reason"],
+      registry.refusedRoutes.map((route) => [route.provider, code(route.modelPrefix), route.reason])
     ),
     "",
     "## Kept predecessors and normalization",
@@ -166,7 +177,10 @@ export function renderCatalog(registry: Registry): GeneratedFile {
 }
 
 export function renderNativeAgents(registry: Registry): readonly GeneratedFile[] {
-  return registry.families.filter((family) => family.provider === "claude").flatMap((family) =>
+  const launchable = registry.families.filter((family) =>
+    family.provider === "claude" && refusalOf(family.provider, family.model, registry.refusedRoutes) === null
+  );
+  return launchable.flatMap((family) =>
     effortsOf(family).map((effort) => {
       const name = `pstack-${family.name}-${effort}`;
       return {

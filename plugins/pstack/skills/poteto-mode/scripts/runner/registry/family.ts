@@ -44,6 +44,12 @@ export interface RoleDefault<F extends string = string> {
   readonly lanes: readonly LaneDefault<F>[];
 }
 
+export interface RefusedRoute {
+  readonly provider: ProviderId;
+  readonly modelPrefix: string;
+  readonly reason: string;
+}
+
 export interface ReleasedPair<F extends string = string> {
   readonly pair: `${ProviderId}:${string}`;
   readonly family: F;

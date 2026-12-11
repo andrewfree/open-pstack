@@ -10,3 +10,6 @@ plugins/pstack/skills/poteto-mode/scripts/node_modules
 plugins/pstack/skills/poteto-mode/scripts/runner/.seatbelt-test-*/
 
 .claude/skills/verify-open-pstack/node_modules/
+
+__pycache__/
+*.pyc

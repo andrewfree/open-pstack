@@ -7,6 +7,7 @@ import {
   defaultDescriptor,
   effortsOf,
   type LaneRequest,
+  refusalOf,
   REGISTRY,
   resolveLane,
   resolveModel,
@@ -63,6 +64,20 @@ describe("registry data", () => {
     }
   });
 
+  it("gives every refused route a provider, a model prefix and a reason", () => {
+    expect(REGISTRY.refusedRoutes.length).toBeGreaterThan(0);
+    for (const route of REGISTRY.refusedRoutes) {
+      expect(REGISTRY.adapters.map((adapter) => adapter.id)).toContain(route.provider);
+      expect([route.modelPrefix.trim().length > 0, route.reason.trim().length > 0]).toEqual([true, true]);
+    }
+  });
+
+  it("names no refused family in a role default", () => {
+    const refused = REGISTRY.families.filter((entry) => refusalOf(entry.provider, entry.model) !== null).map((entry) => entry.name);
+    expect(refused).toEqual(["gemini-3.7-flash"]);
+    expect(REGISTRY.roleDefaults.flatMap((entry) => entry.lanes).filter((lane) => refused.includes(lane))).toEqual([]);
+  });
+
   it("lists every role-default pair as a released pair", () => {
     const released = new Set(REGISTRY.releasedPairs.map((entry) => entry.pair));
     for (const { lanes } of REGISTRY.roleDefaults) {
@@ -105,6 +120,7 @@ describe("registry data", () => {
       ["composer-2.5", "default"],
       ["gemini-3.7-flash", "high"],
       ["kimi-k3", "max"],
+      ["gemini-4-neon", "high"],
     ]);
     expect(REGISTRY.families.filter((entry) => entry.provider === "claude").map((entry) => [entry.name, entry.model]))
       .toEqual([["fable", "fable"], ["opus", "opus"], ["sonnet", "sonnet"], ["opus-5-5", "claude-opus-5-5"], ["haiku-5-5", "claude-haiku-5-5"]]);
