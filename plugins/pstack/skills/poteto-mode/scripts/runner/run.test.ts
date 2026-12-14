@@ -736,8 +736,8 @@ process.exit(${scenario.endsWith("nonzero") ? 1 : 0});
 });
 
 describe("runLane", () => {
-  it("starts Grok with its imported MCP servers switched off", async () => {
-    const captured = join(scratch, "grok-mcp-env.txt");
+  it("starts Grok with its imported MCP servers and hooks switched off", async () => {
+    const captured = join(scratch, "grok-import-switches.txt");
     writeFileSync(join(bin, "grok"), fake.replace("const startedPath =",
       `appendFileSync(${JSON.stringify(captured)}, stage + " " + Object.entries(process.env)
         .filter(([key]) => /^GROK_(CLAUDE|CURSOR|CODEX)_(MCPS|HOOKS)_ENABLED$/.test(key))
