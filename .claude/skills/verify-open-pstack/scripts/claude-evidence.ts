@@ -194,6 +194,12 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
         if (name === 'Write' || name === 'Edit') await assertAllowedWrite(string(object(block.input).file_path, 'write target'), cwd, expected.writePolicy);
       }
       if (event.parent_tool_use_id != null || event.isReplay === true) continue;
+      const blockId = block.type === 'tool_use' ? block.id : block.type === 'tool_result' ? block.tool_use_id : undefined;
+      if (typeof blockId === 'string' && turns.some(earlier => {
+        if (earlier.number >= turn.number) return false;
+        const call = earlier.tools.get(blockId) ?? earlier.agents.get(blockId) ?? earlier.appCalls.get(blockId);
+        return call !== undefined && (block.type === 'tool_use' || call.result !== undefined);
+      })) throw new Error('Reused Claude tool id across native turns');
       if (event.type === 'assistant' && block.type === 'tool_use' && block.name === 'Agent') {
         const id = string(block.id, 'Agent tool id'), input = object(block.input), subagentType = string(input.subagent_type, 'Agent type');
         if (!Array.isArray(init.agents) || !init.agents.includes(subagentType)) throw new Error('Claude Agent type is absent from native inventory');

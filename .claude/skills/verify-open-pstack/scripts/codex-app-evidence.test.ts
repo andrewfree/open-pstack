@@ -114,6 +114,8 @@ describe('Codex app native evidence', () => {
     ['rollout prompt outside turn', 'rollout evidence outside a native turn'],
     ['different rollout prompt', 'rollout request differs'],
     ['delivery rollout prompt in run 1', 'rollout request differs'],
+    ['different run 1 rollout prompt', 'rollout request differs'],
+    ['status starts inside the delivery prompt', 'one task_status after the delivery prompt'],
     ['late MCP readiness', 'Missing Codex MCP startup inventory'],
     ['forbidden command', 'Forbidden command'],
     ['third turn', 'native turn count'],
@@ -182,8 +184,11 @@ describe('Codex app native evidence', () => {
       : shape === 'extra status in run 2' ? { ...f.terminal, id: 'second-status' } : undefined;
     const statusStart = nativeStart(f.terminal);
     statusStart.params.turnId = next;
+    const promptStart = nativeStart(f.notification);
+    promptStart.params.turnId = next;
     f.events.push(laterTurn('turn/started', 'inProgress'),
       ...(shape === 'status starts before prompt' ? [statusStart] : []),
+      ...(shape === 'status starts inside the delivery prompt' ? [promptStart, statusStart] : []),
       ...(shape === 'early status' ? [laterItem(f.terminal)] : []), laterItem(f.notification),
       ...(shape === 'new prompt' ? [laterItem({ ...f.notification, id: 'new', content: [{ type: 'text', text: 'Do more work' }] })] : []),
       ...(shape === 'accepted tool starts after prompts' ? [statusStart] : []),
@@ -202,6 +207,7 @@ describe('Codex app native evidence', () => {
     else if (shape !== 'rollout prompt outside turn') f.rows.push(prompt);
     if (shape !== 'missing rollout completion') f.rows.push(rollout('task_complete'));
     if (shape === 'early rollout boundary') f.rows.splice(4, 0, ...f.rows.splice(-3, 1));
+    if (shape === 'different run 1 rollout prompt') f.rows[2] = message('Do more work', 'user.text');
     await f.save();
     const check = parseCodexAppEvidence(serialize(f.events), { ...f.expected, completion: shape === 'unrequested second turn' ? undefined : completion });
     if (reason) await expect(check).rejects.toThrow(reason);
