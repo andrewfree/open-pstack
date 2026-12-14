@@ -69,6 +69,7 @@ describe("grok launch", () => {
           GROK_CODEX_MCPS_ENABLED: "false",
           GROK_CLAUDE_HOOKS_ENABLED: "false",
           GROK_CURSOR_HOOKS_ENABLED: "false",
+          GROK_CODEX_HOOKS_ENABLED: "false",
         },
       });
     }

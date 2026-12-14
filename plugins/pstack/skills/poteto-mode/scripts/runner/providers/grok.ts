@@ -24,6 +24,7 @@ const NO_IMPORTED_SERVERS_OR_HOOKS = {
   GROK_CODEX_MCPS_ENABLED: "false",
   GROK_CLAUDE_HOOKS_ENABLED: "false",
   GROK_CURSOR_HOOKS_ENABLED: "false",
+  GROK_CODEX_HOOKS_ENABLED: "false",
 } as const;
 
 const LOGIN = /\blogged in\b|\bYou are using XAI_API_KEY\.|\bYou are authenticated via deployment key\./i;
@@ -160,7 +161,8 @@ export const grok = adapter({
       "The authentication preflight has one bounded retry. If the first `grok models` result would be classified as unauthenticated, the runner waits five seconds and tries the same preflight once more. A second failure is terminal. The delay and second attempt share the runner's absolute deadline and cancellation latch, and the receipt keeps evidence from both attempts. Model execution is never retried.",
       "Grok's `--tools` allowlist names the shell `run_terminal_cmd`. Grok's stream and error text call the same tool `run_terminal_command`, but Grok 1.0.46 drops the whole allowlist when `--tools` carries a name it does not recognize, such as `run_terminal_command`. After a Grok CLI upgrade, check the tool list in the init event.",
       "Grok imports MCP servers from Claude, Cursor, and Codex config, and `--tools` does not filter their tools. A Grok lane sets `GROK_CLAUDE_MCPS_ENABLED`, `GROK_CURSOR_MCPS_ENABLED`, and `GROK_CODEX_MCPS_ENABLED` to `false` so that none of the imported servers start, and passes `--deny 'MCPTool(*)'` so that it cannot call a tool from a server that Grok's own config or a trusted project's `.grok/config.toml` still starts. The init event's `mcp_servers` list shows what loaded.",
-      "Grok also runs hooks it finds in Claude and Cursor config, so a lane would run the user's Claude Stop hooks at turn end. A Grok lane sets `GROK_CLAUDE_HOOKS_ENABLED` and `GROK_CURSOR_HOOKS_ENABLED` to `false`. Grok has no environment switch for Codex hooks.",
+      "Grok also runs hooks it finds in Claude and Cursor config, so a lane would run the user's Claude Stop hooks at turn end. A Grok lane sets `GROK_CLAUDE_HOOKS_ENABLED`, `GROK_CURSOR_HOOKS_ENABLED` and `GROK_CODEX_HOOKS_ENABLED` to `false`. Grok 1.0.112 imports no Codex hooks; the switch keeps a later release from starting them.",
+      "Hooks from Claude plugins that Claude's `enabledPlugins` turns on still load in a lane, including any plugin Stop hook. Grok 1.0.112 has no per-run switch for them, and `GROK_CONFIG` does not apply `plugins.disabled`. To keep them out, list those plugins under `[plugins] disabled` in Grok's own config.",
     ],
   },
 });
