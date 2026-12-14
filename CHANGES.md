@@ -5,6 +5,8 @@ This port applies the Cursor → Claude Code substitutions in skill bodies. Earl
 
 ## Unreleased
 
+- Grok lanes also set `GROK_CLAUDE_HOOKS_ENABLED` and `GROK_CURSOR_HOOKS_ENABLED` to `false` in both access modes, so a lane no longer runs the hooks Grok imports from Claude and Cursor config, such as the user's Claude Stop hooks at turn end. Grok has no environment switch for Codex hooks. The Grok catalog notes say so.
+
 - The runner registers Gemini 4 Neon on the Antigravity CLI (`agy:gemini-4-neon` at `low`, `medium`, `high` or `xhigh`, default `high`). It refuses every Cursor model whose ID starts with `gemini-` before launch, with a usage error (exit 64), no receipt, and a message pointing to `agy:gemini-4-neon`: Gemini runs on the operator's Google plan through Antigravity, never through Cursor's metered pool. `cursor:gemini-3.7-flash` stays a registered, released pair, so a sheet naming it gets that refusal rather than an unknown-model error. The catalog lists refused routes and marks a refused family `refused`.
 
 - Parent dispatch honors an existing T3 Kimi CLIProxy route only when the operator or applicable standing instructions explicitly select it. The guide keeps Kimi CLI as the default, requires live instance/model/effort discovery and retained completion records, and refuses unavailable or ambiguous targets without silent substitution. The conditional route is read-only; the runner, registry, generated catalog and Claude route guards are unchanged.

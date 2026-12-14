@@ -57,7 +57,7 @@ describe("grok launch", () => {
     expect(args).not.toContain("--always-approve");
   });
 
-  it("keeps imported and configured MCP servers out of both Grok modes", () => {
+  it("keeps imported MCP servers, configured MCP servers and imported hooks out of both Grok modes", () => {
     for (const mode of ["read-only", "isolated-write"] as const) {
       const args = argv({ mode });
       expect(args[args.indexOf("--deny") + 1]).toBe("MCPTool(*)");
@@ -67,6 +67,8 @@ describe("grok launch", () => {
           GROK_CLAUDE_MCPS_ENABLED: "false",
           GROK_CURSOR_MCPS_ENABLED: "false",
           GROK_CODEX_MCPS_ENABLED: "false",
+          GROK_CLAUDE_HOOKS_ENABLED: "false",
+          GROK_CURSOR_HOOKS_ENABLED: "false",
         },
       });
     }

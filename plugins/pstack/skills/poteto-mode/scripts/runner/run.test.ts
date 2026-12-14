@@ -740,17 +740,20 @@ describe("runLane", () => {
     const captured = join(scratch, "grok-mcp-env.txt");
     writeFileSync(join(bin, "grok"), fake.replace("const startedPath =",
       `appendFileSync(${JSON.stringify(captured)}, stage + " " + Object.entries(process.env)
-        .filter(([key]) => /^GROK_(CLAUDE|CURSOR|CODEX)_MCPS_ENABLED$/.test(key))
+        .filter(([key]) => /^GROK_(CLAUDE|CURSOR|CODEX)_(MCPS|HOOKS)_ENABLED$/.test(key))
         .map(([key, value]) => key + "=" + value).sort().join(",") + "\\n");
 const startedPath =`));
     process.env.GROK_CLAUDE_MCPS_ENABLED = "true";
+    process.env.GROK_CLAUDE_HOOKS_ENABLED = "true";
     try {
       const result = await runLane(laneOf(options("grok", "grok-mcp-env")));
       expect(result.exitCode).toBe(0);
-      const switches = "GROK_CLAUDE_MCPS_ENABLED=false,GROK_CODEX_MCPS_ENABLED=false,GROK_CURSOR_MCPS_ENABLED=false";
+      const switches = "GROK_CLAUDE_HOOKS_ENABLED=false,GROK_CLAUDE_MCPS_ENABLED=false,GROK_CODEX_MCPS_ENABLED=false,"
+        + "GROK_CURSOR_HOOKS_ENABLED=false,GROK_CURSOR_MCPS_ENABLED=false";
       expect(readFileSync(captured, "utf8")).toBe(`preflight ${switches}\nmodel ${switches}\n`);
     } finally {
       delete process.env.GROK_CLAUDE_MCPS_ENABLED;
+      delete process.env.GROK_CLAUDE_HOOKS_ENABLED;
     }
   });
 
@@ -2312,6 +2315,8 @@ describe("childEnvironment", () => {
       GROK_CLAUDE_MCPS_ENABLED: "false",
       GROK_CURSOR_MCPS_ENABLED: "false",
       GROK_CODEX_MCPS_ENABLED: "false",
+      GROK_CLAUDE_HOOKS_ENABLED: "false",
+      GROK_CURSOR_HOOKS_ENABLED: "false",
     };
     for (const mode of ["read-only", "isolated-write"] as const) {
       expect(childEnvironment(laneOf({ ...options("grok"), mode }), source)).toEqual(kept);
@@ -2349,6 +2354,7 @@ describe("childEnvironment", () => {
     expect(childEnvironment(devin, source)).toEqual(kept);
     const grokOnly = [
       "GROK_HOME", "XAI_API_KEY", "GROK_CLAUDE_MCPS_ENABLED", "GROK_CURSOR_MCPS_ENABLED", "GROK_CODEX_MCPS_ENABLED",
+      "GROK_CLAUDE_HOOKS_ENABLED", "GROK_CURSOR_HOOKS_ENABLED",
     ];
     expect(Object.keys(childEnvironment(laneOf(options("grok")), source)).sort())
       .toEqual([...Object.keys(kept), ...grokOnly].sort());
