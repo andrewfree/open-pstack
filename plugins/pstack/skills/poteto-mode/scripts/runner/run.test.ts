@@ -740,9 +740,13 @@ describe("runLane", () => {
     const captured = join(scratch, "grok-mcp-env.txt");
     writeFileSync(join(bin, "grok"), fake.replace("const startedPath =",
       `appendFileSync(${JSON.stringify(captured)}, stage + " " + Object.entries(process.env)
-        .filter(([key]) => /^GROK_(CLAUDE|CURSOR|CODEX)_(MCPS|HOOKS)_ENABLED$/.test(key))
+        .filter(([key]) => /^GROK_((CLAUDE|CURSOR|CODEX)_MCPS|(CLAUDE|CURSOR)_HOOKS)_ENABLED$/.test(key))
         .map(([key, value]) => key + "=" + value).sort().join(",") + "\\n");
 const startedPath =`));
+    const inherited = {
+      GROK_CLAUDE_MCPS_ENABLED: process.env.GROK_CLAUDE_MCPS_ENABLED,
+      GROK_CLAUDE_HOOKS_ENABLED: process.env.GROK_CLAUDE_HOOKS_ENABLED,
+    };
     process.env.GROK_CLAUDE_MCPS_ENABLED = "true";
     process.env.GROK_CLAUDE_HOOKS_ENABLED = "true";
     try {
@@ -752,8 +756,10 @@ const startedPath =`));
         + "GROK_CURSOR_HOOKS_ENABLED=false,GROK_CURSOR_MCPS_ENABLED=false";
       expect(readFileSync(captured, "utf8")).toBe(`preflight ${switches}\nmodel ${switches}\n`);
     } finally {
-      delete process.env.GROK_CLAUDE_MCPS_ENABLED;
-      delete process.env.GROK_CLAUDE_HOOKS_ENABLED;
+      for (const [key, value] of Object.entries(inherited)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 
