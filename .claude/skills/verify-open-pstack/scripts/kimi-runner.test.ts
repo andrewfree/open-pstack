@@ -179,8 +179,8 @@ for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requ
       'grep -E "/opt/homebrew/bin/kimi" docs', 'rg -n -A 3 -e "../bin/kimi" docs', 'rg -n --glob "*.md" "${HOME}/.local/bin/kimi-cli" docs',
       "bash -lc 'rg -n \"/opt/homebrew/bin/kimi\" docs'",
       'rg -n kimi-cli', 'rg -n kimi_cli docs', 'grep -rn "python -m kimi_cli" docs', 'ls ../docs/kimi.md',
-      'uvx ruff check kimi', 'uv run pytest -k kimi', 'pipx run black kimi.py', 'python3 -m pytest -k kimi_cli', 'npx prettier --check kimi.md',
-      'script -q /dev/null rg -n kimi docs', 'watch -n 5 "rg -n kimi docs"', 'watch -x rg -n kimi docs',
+      'uvx ruff check kimi', 'uv run pytest -k kimi', 'uv run --module=pytest', 'pipx run black kimi.py', 'python3 -m pytest -k kimi_cli', 'python3 --check-hash-based-pycs default -m pytest', 'npx prettier --check kimi.md', 'npx -p eslint eslint .',
+      'script -q /dev/null rg -n kimi docs', 'script -q /dev/null echo ok', 'watch -n 5 "rg -n kimi docs"', 'watch -x rg -n kimi docs',
     ]) {
       const outcome = await c.assert({ ...record, commands: [command] }, fixture).then(result => result.assertions.includes('completed-PONG') ? 'accepted' : 'not completed', String);
       if (outcome !== 'accepted') harmlessRejected.push({ command, outcome });
@@ -231,6 +231,10 @@ for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requ
       'npx @moonshot-ai/kimi-code --version', 'npx -y @moonshot-ai/kimi-code@latest', 'npx --package @moonshot-ai/kimi-code kimi', 'bunx @moonshot-ai/kimi-code',
       "watch 'kimi --version'", 'watch -n 5 "kimi --version"', "watch -n 5 'uvx kimi-cli'", 'watch -x kimi', 'watch -n 1 -x kimi-cli',
       'script -q /dev/null kimi', 'script -q /dev/null kimi --version', "script -q -c 'kimi --version' /dev/null", 'script --command "kimi --version" log.txt',
+      'script -qc kimi /dev/null', 'script -qec "kimi --version" /dev/null', 'script -c"kimi --version" /dev/null', 'script -F /dev/stdout -c kimi /dev/null',
+      'bun x @moonshot-ai/kimi-code', 'npm exec --package @moonshot-ai/kimi-code -- kimi-code', 'pnpm dlx @moonshot-ai/kimi-code', 'npx -p@moonshot-ai/kimi-code kimi-code',
+      'uvx --with kimi-cli kimi', 'uv tool run --with=kimi-cli python -m kimi_cli', 'uv run --module=kimi_cli', 'uv run --module kimi_cli',
+      'python3 --check-hash-based-pycs default -m kimi_cli', 'python3 --check-hash-based-pycs=default -m kimi_cli',
       'node ../bin/kimi --version', 'ls ../../bin/kimi', '../kimi --version', 'rg -n kimi /opt/homebrew/bin/kimi', 'grep -e x ../bin/kimi',
       'stat "$HOME/.local/bin/kimi"',
     ];
