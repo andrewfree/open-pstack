@@ -3,7 +3,7 @@ import { HARNESSES, type ChangedFile, type Harness, type Receipt, type Registry,
 export function validateRegistry(value: unknown): Registry {
   if (!value || typeof value !== 'object') throw new Error('Invalid feature registry');
   const r = value as Registry;
-  for (const key of ['skills', 'shared', 'catalog', 'assets', 'setup', 'runner', 'tools', 'project', 'nonRuntime'] as const) {
+  for (const key of ['skills', 'shared', 'catalog', 'assets', 'setup', 'runner', 'codexAppRoute', 'tools', 'project', 'nonRuntime'] as const) {
     if (!Array.isArray(r[key]) || r[key].some(v => typeof v !== 'string' || !v || v.includes('..'))) {
       throw new Error(`Invalid registry.${key}`);
     }
@@ -50,6 +50,7 @@ export function classify(files: ChangedFile[], registry: Registry): Selection {
     for (const [key, feature] of [['setup', 'setup'], ['runner', 'runner'], ['tools', 'shipped-tools'], ['project', 'project-skill']] as const) {
       if (registry[key].some(p => matches(path, p))) { both(feature); covered = true; }
     }
+    if (registry.codexAppRoute.some(p => matches(path, p))) { features.add('codex:runner'); covered = true; }
     if (/^plugins\/pstack\/skills\/poteto-mode\/scripts\/resolve-codex-transcript(?:\.ts)?$/.test(path)) { skills.add('reflect'); covered = true; }
     const skill = /^plugins\/pstack\/skills\/([^/]+)\/(.+)$/.exec(path);
     if (!catalog && skill && registry.skills.includes(skill[1]!)) {

@@ -16,6 +16,7 @@ export interface Registry {
   assets: string[];
   setup: string[];
   runner: string[];
+  codexAppRoute: string[];
   tools: string[];
   project: string[];
   nonRuntime: string[];

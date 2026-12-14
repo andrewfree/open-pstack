@@ -60,6 +60,13 @@
   "runner": [
     "plugins/pstack/skills/poteto-mode/scripts/runner/**"
   ],
+  "codexAppRoute": [
+    ".claude/skills/verify-open-pstack/scripts/t3-app.ts",
+    ".claude/skills/verify-open-pstack/scripts/t3-prompt.ts",
+    ".claude/skills/verify-open-pstack/scripts/t3-completion.ts",
+    ".claude/skills/verify-open-pstack/scripts/codex-app-evidence.ts",
+    ".claude/skills/verify-open-pstack/scripts/claude-evidence.ts"
+  ],
   "tools": [
     "plugins/pstack/skills/poteto-mode/scripts/bootstrap.ts",
     "plugins/pstack/skills/poteto-mode/scripts/orch/**",

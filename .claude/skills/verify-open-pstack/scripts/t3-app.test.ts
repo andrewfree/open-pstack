@@ -339,6 +339,11 @@ test.each([
   ['curly quotes', `${provenanceStamp.replace('"parent"', '“parent”')}\n\n${request.task}`],
   ['a nonbreaking space', `${provenanceStamp.replace('T3 Code', 'T3\u00a0Code')}\n\n${request.task}`],
   ['a zero-width space', `${provenanceStamp.replace('parent', 'par\u200bent')}\n\n${request.task}`],
+  ['a case-changed thread id', `${provenanceStamp.replace('"parent"', '"PARENT"')}\n\n${request.task}`],
+  ['a lowercased stamp', `${provenanceStamp.toLowerCase()}\n\n${request.task}`],
+  ['a trailing newline', `${provenanceStamp}\n\n${request.task}\n`],
+  ['a leading byte order mark', `\ufeff${provenanceStamp}\n\n${request.task}`],
+  ['a tab for a space', `${provenanceStamp.replace('T3 Code', 'T3\tCode')}\n\n${request.task}`],
 ])('rejects a Claude native prompt with %s', (_kind, text) => {
   expect(() => validateClaudePrompt(offer(text), request.task, request.parentThreadId)).toThrow('exact case');
 });
@@ -732,10 +737,11 @@ test.each([
   ['parent', null],
   ['child', 'Claude native prompt does not match this exact case request'],
 ])('binds the top-level Claude stamp to the coordinator (sender %s)', async (sender, error) => {
-  const a = await preparedApp(), work = a.app.record(a.c);
+  const a = await preparedApp(), work = a.app.record(a.c).then(result => result.record.harness, (failure: Error) => failure.message);
   await answerCase(a, { sender });
-  if (error) await expect(work).rejects.toThrow(error);
-  else expect((await work).record.harness).toBe('claude');
+  const outcome = await work;
+  if (error) expect(outcome).toContain(error);
+  else expect(outcome).toBe('claude');
 });
 test.each([
   ['parent', 'child', null],
@@ -743,10 +749,11 @@ test.each([
   ['parent', 'parent', 'Claude native prompt does not match this exact case request'],
 ])('binds Codex and nested Claude stamps to their respective delegators (senders %s and %s)', async (sender, nestedSender, error) => {
   const a = await preparedApp('codex');
-  const work = a.app.record(a.c);
+  const work = a.app.record(a.c).then(result => result.record.harness, (failure: Error) => failure.message);
   await answerCase(a, { launched: ['claude', 'codex'], runnerCatalog: true, sender, nestedSender });
-  if (error) await expect(work).rejects.toThrow(error);
-  else expect((await work).record.harness).toBe('codex');
+  const outcome = await work;
+  if (error) expect(outcome).toContain(error);
+  else expect(outcome).toBe('codex');
 });
 test('a Codex parent arms both launchers, delegates to the verification Claude instance and needs a Codex launch in this run', async () => {
   const a = await preparedApp(); a.c.harness = 'codex';

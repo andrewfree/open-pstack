@@ -419,6 +419,11 @@ describe('Codex app native evidence', () => {
     ['curly quotes', (stamp, task) => `${stamp.replace('"parent"', '“parent”')}\n\n${task}`],
     ['a nonbreaking space', (stamp, task) => `${stamp.replace('T3 Code', 'T3\u00a0Code')}\n\n${task}`],
     ['a zero-width space', (stamp, task) => `${stamp.replace('parent', 'par\u200bent')}\n\n${task}`],
+    ['a case-changed thread id', (stamp, task) => `${stamp.replace('"parent"', '"PARENT"')}\n\n${task}`],
+    ['a lowercased stamp', (stamp, task) => `${stamp.toLowerCase()}\n\n${task}`],
+    ['a trailing newline', (stamp, task) => `${stamp}\n\n${task}\n`],
+    ['a leading byte order mark', (stamp, task) => `\ufeff${stamp}\n\n${task}`],
+    ['a tab for a space', (stamp, task) => `${stamp.replace('T3 Code', 'T3\tCode')}\n\n${task}`],
   ])('rejects a Codex native prompt with %s even when the rollout agrees', async (_kind, makePrompt) => {
     const f = await fixture(), parentThreadId = 'parent';
     const stamp = '[T3 Code: the agent in T3 thread "parent" sent this message, not the user.]';

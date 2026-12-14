@@ -63,6 +63,20 @@ describe('registry and ownership', () => {
     expect(s.features).toContain('claude:agent-preload:poteto-agent');
     expect(s.features).not.toContain('codex:agent-preload:poteto-agent');
   });
+  test('T3 prompt and evidence verifier files reach the Codex runner case that drives them', () => {
+    const verifier = '.claude/skills/verify-open-pstack/scripts/';
+    for (const file of ['t3-app.ts', 't3-prompt.ts', 't3-completion.ts', 'codex-app-evidence.ts', 'claude-evidence.ts']) {
+      expect(classify([{ filename: verifier + file }], registry).features).toEqual([...both('project-skill'), 'codex:runner'].sort());
+    }
+    for (const file of ['t3-app.test.ts', 'core.ts', 'harness.ts']) {
+      expect(classify([{ filename: verifier + file }], registry).features).toEqual(both('project-skill'));
+    }
+  });
+  test('validates the Codex app route registry list', () => {
+    for (const value of [{ ...registry, codexAppRoute: undefined }, { ...registry, codexAppRoute: ['../x'] }, { ...registry, codexAppRoute: ['x', 'x'] }]) {
+      expect(() => validateRegistry(value)).toThrow();
+    }
+  });
   test('poteto-mode SKILL.md also reaches the Claude agent that preloads it', () => {
     const s = classify([{ filename: 'plugins/pstack/skills/poteto-mode/SKILL.md' }], registry);
     expect(s.features).toEqual([...both('skill-invocation:poteto-mode'), 'claude:agent-preload:poteto-agent'].sort());
