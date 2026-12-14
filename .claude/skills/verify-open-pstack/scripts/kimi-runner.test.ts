@@ -82,6 +82,9 @@ test('the verifier selects Kimi coverage only for relevant source and requires t
   expect(classify([{ filename: 'plugins/pstack/skills/poteto-mode/references/provider-dispatch.md' }], registry).features).toContain('codex:kimi-cliproxy');
   expect(classify([{ filename: 'plugins/pstack/skills/poteto-mode/references/provider-dispatch.md' }], registry).features).toContain('claude:kimi-cliproxy');
   expect(classify([{ filename: 'README.md' }], registry).features).not.toContain('codex:kimi-cliproxy');
+  for (const feature of ['claude:kimi-cliproxy', 'codex:kimi-cliproxy']) {
+    expect(classify([{ filename: '.claude/skills/verify-open-pstack/features/recipes.ts' }], registry).features).toContain(feature);
+  }
   const [unconfigured] = recipe('kimi-cliproxy', 'codex');
   const fixture: Fixture = { harness: 'codex', dir: root, workspace: root, location: join(root, 'plugins/pstack'), configHome: root,
     run: async () => { throw new Error('No shell dispatch expected'); } };
