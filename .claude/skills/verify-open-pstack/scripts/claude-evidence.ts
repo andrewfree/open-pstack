@@ -197,7 +197,6 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
       if (event.parent_tool_use_id != null || event.isReplay === true) continue;
       const blockId = block.type === 'tool_use' ? block.id : block.type === 'tool_result' ? block.tool_use_id : undefined;
       if (typeof blockId === 'string') {
-        // Tools without specialized evidence (for example Read) also own their IDs.
         const kind = block.type === 'tool_use' ? 'invocations' : 'results';
         if (turns.some(earlier => earlier.number < turn.number && earlier[kind].has(blockId))) {
           throw new Error('Reused Claude tool id across native turns');

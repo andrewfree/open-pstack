@@ -39,7 +39,6 @@ export function classify(files: ChangedFile[], registry: Registry): Selection {
     }
     const sharedRecipe = path === '.claude/skills/verify-open-pstack/features/recipes.ts';
     if (sharedRecipe) both('catalog', 'kimi-cliproxy');
-    // The nested Claude child in codex:runner has a single turn.
     if (path === '.claude/skills/verify-open-pstack/scripts/claude-evidence.ts') features.add('claude:kimi-cliproxy');
     const catalog = registry.catalog.some(p => matches(path, p));
     if (catalog) { both('catalog', 'setup', 'runner'); covered = true; }

@@ -466,7 +466,6 @@ const wrapperOptionsWithValues = new Map<string, { short?: string; long?: string
   ['setsid', {}],
   ['watch', { short: 'nq', long: ['interval', 'equexit'] }],
   ['script', { short: 'ctTBEIOmo', long: ['command', 'log-io', 'log-in', 'log-out', 'log-timing', 'logging-format', 'output-limit', 'echo'] }],
-  // uv run --module is a mode switch. Options can precede the positional module.
   ['uv run', { short: 'pwifPC', long: [
     'with', 'with-editable', 'with-requirements', 'python', 'package', 'directory', 'project', 'env-file',
     'extra', 'no-extra', 'group', 'no-group', 'only-group', 'no-editable-package', 'python-platform',
@@ -506,7 +505,7 @@ function isKimiPackage(spec: string | undefined): boolean {
 interface PackageRunner {
   spec: string[];
   values: string[];
-  shellCall?: boolean;
+  shell?: 'call' | 'mode';
 }
 
 const packageRunners = new Map<string, PackageRunner>([
@@ -514,25 +513,37 @@ const packageRunners = new Map<string, PackageRunner>([
     '--index-url', '-i', '--extra-index-url', '--find-links', '-f', '--constraints', '-c', '--overrides', '--build-constraints', '-b',
     '--directory', '--project', '--cache-dir', '--config-file', '--env-file'] }],
   ['pipx run', { spec: ['--spec'], values: ['--python', '--index-url', '-i', '--pip-args', '--backend'] }],
-  ['npx', { spec: ['--package', '-p'], values: ['--cache', '--userconfig', '--registry', '-w', '--workspace', '--prefix'], shellCall: true }],
+  ['npx', { spec: ['--package', '-p'], values: ['--cache', '--userconfig', '--registry', '-w', '--workspace', '--prefix'], shell: 'call' }],
   ['bunx', { spec: ['--package', '-p'], values: [] }],
 ]);
 packageRunners.set('uvx', packageRunners.get('uv tool run')!)
   .set('bun x', packageRunners.get('bunx')!)
   .set('npm exec', packageRunners.get('npx')!)
-  .set('pnpm dlx', { spec: ['--package'], values: [] });
+  .set('pnpm dlx', { spec: ['--package'], shell: 'mode', values: [
+    '--allow-build', '--cpu', '--os', '--libc', '--env-file', '-C', '--dir', '--store-dir', '--state-dir',
+    '--npmrc-auth-file', '--workspace-packages', '--registry', '--https-proxy', '--http-proxy', '--no-proxy',
+    '--reporter', '--loglevel', '-F', '--filter', '--filter-prod', '--test-pattern', '--changed-files-ignore-pattern',
+    '--workspace-concurrency',
+  ] });
 
 function runsKimiPackage(words: string[], index: number, runner: PackageRunner): boolean {
+  let shellMode = false;
   while (index < words.length) {
     const word = words[index++]!;
     if (word === '--' || !word.startsWith('-')) {
-      const executable = word === '--' ? words[index] : word;
-      return executable !== undefined && (isKimiName(executable) || isKimiPackage(executable));
+      const first = word === '--' ? index : index - 1;
+      const executable = words[first];
+      if (executable === undefined) return false;
+      return isKimiName(executable) || isKimiPackage(executable) || (shellMode && invokesKimi(words.slice(first).join(' ')));
     }
     const [option, inline] = word.startsWith('--') && word.includes('=')
       ? [word.slice(0, word.indexOf('=')), word.slice(word.indexOf('=') + 1)]
       : [word, undefined];
-    if (runner.shellCall && (option === '--call' || option.startsWith('-c'))) {
+    if (runner.shell === 'mode' && (option === '--shell-mode' || /^-[yrc]*c[yrc]*$/.test(option))) {
+      shellMode = inline !== 'false';
+      continue;
+    }
+    if (runner.shell === 'call' && (option === '--call' || option.startsWith('-c'))) {
       const command = option === '--call' ? inline : option.slice(2).replace(/^=/, '') || undefined;
       if (invokesKimi(command ?? words[index++] ?? '')) return true;
       continue;
@@ -648,7 +659,6 @@ function invokesKimiStatement(words: string[]): boolean {
       const option = words[index++]!;
       if (option === '--') break;
       const short = !option.startsWith('--');
-      // An attached value ends the flag cluster, even when its text contains another flag.
       const valueAt = short ? Array.from(option.slice(1)).findIndex(flag => optionsWithValues?.short?.includes(flag)) : -1;
       const flag = valueAt < 0 ? option.split('=', 1)[0] : '-' + option[valueAt + 1];
       const attached = valueAt >= 0 ? option.slice(valueAt + 2) || undefined
