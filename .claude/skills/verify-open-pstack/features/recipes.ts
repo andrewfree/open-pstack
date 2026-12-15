@@ -465,7 +465,7 @@ const wrapperOptionsWithValues = new Map<string, { short?: string; long?: string
   ['arch', {}],
   ['setsid', {}],
   ['watch', { short: 'nq', long: ['interval', 'equexit'] }],
-  ['script', { short: 'FtTBEIOmo', long: ['log-io', 'log-in', 'log-out', 'log-timing', 'logging-format', 'output-limit', 'echo'] }],
+  ['script', { short: 'ctTBEIOmo', long: ['command', 'log-io', 'log-in', 'log-out', 'log-timing', 'logging-format', 'output-limit', 'echo'] }],
   ['uv run', { short: 'pm', long: ['module', 'with', 'with-editable', 'with-requirements', 'python', 'package', 'directory', 'project', 'env-file',
     'extra', 'group', 'index', 'default-index', 'index-url', 'extra-index-url', 'config-file', 'cache-dir'] }],
   ['time', { short: 'fo', long: ['format', 'output'] }],
@@ -495,12 +495,18 @@ function isKimiPackage(spec: string | undefined): boolean {
   return name !== undefined && kimiPackages.has(name.startsWith('@') ? name : name.toLowerCase().replace(/[_.]+/g, '-'));
 }
 
-const packageRunners = new Map<string, { spec: string[]; values: string[] }>([
+interface PackageRunner {
+  spec: string[];
+  values: string[];
+  shellCall?: boolean;
+}
+
+const packageRunners = new Map<string, PackageRunner>([
   ['uv tool run', { spec: ['--from', '--with'], values: ['--with-editable', '--with-requirements', '--python', '-p', '--index', '--default-index',
     '--index-url', '-i', '--extra-index-url', '--find-links', '-f', '--constraints', '-c', '--overrides', '--build-constraints', '-b',
     '--directory', '--project', '--cache-dir', '--config-file', '--env-file'] }],
   ['pipx run', { spec: ['--spec'], values: ['--python', '--index-url', '-i', '--pip-args', '--backend'] }],
-  ['npx', { spec: ['--package', '-p'], values: ['--cache', '--userconfig', '--registry', '-c', '--call'] }],
+  ['npx', { spec: ['--package', '-p'], values: ['--cache', '--userconfig', '--registry'], shellCall: true }],
   ['bunx', { spec: ['--package', '-p'], values: [] }],
 ]);
 packageRunners.set('uvx', packageRunners.get('uv tool run')!)
@@ -508,7 +514,7 @@ packageRunners.set('uvx', packageRunners.get('uv tool run')!)
   .set('npm exec', packageRunners.get('npx')!)
   .set('pnpm dlx', { spec: ['--package'], values: [] });
 
-function runsKimiPackage(words: string[], index: number, runner: { spec: string[]; values: string[] }): boolean {
+function runsKimiPackage(words: string[], index: number, runner: PackageRunner): boolean {
   while (index < words.length) {
     const word = words[index++]!;
     if (word === '--') return isKimiPackage(words[index]);
@@ -516,6 +522,11 @@ function runsKimiPackage(words: string[], index: number, runner: { spec: string[
     const [option, inline] = word.startsWith('--') && word.includes('=')
       ? [word.slice(0, word.indexOf('=')), word.slice(word.indexOf('=') + 1)]
       : [word, undefined];
+    if (runner.shellCall && (option === '--call' || option.startsWith('-c'))) {
+      const command = option === '--call' ? inline : option.slice(2).replace(/^=/, '') || undefined;
+      if (invokesKimi(command ?? words[index++] ?? '')) return true;
+      continue;
+    }
     if (runner.spec.includes(option) && isKimiPackage(inline ?? words[index])) return true;
     if (!word.startsWith('--')) {
       const attached = runner.spec.find(s => s.length === 2 && word.startsWith(s) && word.length > 2);
@@ -627,19 +638,25 @@ function invokesKimiStatement(words: string[]): boolean {
       const option = words[index++]!;
       if (option === '--') break;
       const short = !option.startsWith('--');
-      if (name === 'script' && option === '--command') return invokesKimi(words[index] ?? '');
-      if (name === 'script' && option.startsWith('--command=')) return invokesKimi(option.slice('--command='.length));
-      if (name === 'script' && short && /^-[a-zA-Z]*c/.test(option)) {
-        const cAt = option.indexOf('c');
-        return invokesKimi(option.slice(cAt + 1) || (words[index] ?? ''));
+      // An attached value ends the flag cluster, even when its text contains another flag.
+      const valueAt = short ? Array.from(option.slice(1)).findIndex(flag => optionsWithValues?.short?.includes(flag)) : -1;
+      const flag = valueAt < 0 ? option.split('=', 1)[0] : '-' + option[valueAt + 1];
+      const attached = valueAt >= 0 ? option.slice(valueAt + 2) || undefined
+        : option.includes('=') ? option.slice(option.indexOf('=') + 1) : undefined;
+      if (name === 'script' && (flag === '-c' || flag === '--command')) {
+        const command = attached ?? words[index++] ?? '';
+        if (invokesKimi(command)) return true;
+        continue;
       }
-      if (name === 'uv run' && (option === '-m' || option === '--module') && words[index]?.split('.')[0] === 'kimi_cli') return true;
-      if (name === 'uv run' && option.startsWith('--module=') && option.slice('--module='.length).split('.')[0] === 'kimi_cli') return true;
-      if (name === 'uv run' && short && /^-[a-zA-Z]*m/.test(option)) {
-        const mAt = option.indexOf('m');
-        const mod = option.slice(mAt + 1) || words[index];
-        if (mod?.split('.')[0] === 'kimi_cli') return true;
+      // macOS -F takes no argument. Also accept a pipe operand before more script options.
+      if (name === 'script' && short && valueAt < 0 && option.includes('F')
+          && !words[index]?.startsWith('-') && words[index + 1]?.startsWith('-')) {
+        if (isAnchoredKimiPath(words[index++])) return true;
+        continue;
       }
+      if (name === 'uv run' && flag === '--with' && isKimiPackage(attached ?? words[index])) return true;
+      if (name === 'uv run' && (flag === '-m' || flag === '--module')
+          && (attached ?? words[index])?.split('.')[0] === 'kimi_cli') return true;
       if (name === 'watch' && (option === '--exec' || short && option.includes('x'))) watchExec = true;
       if (shell && short && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(option)) {
         return invokesKimi(words[index] ?? '') || words.slice(index + 1).some(isAnchoredKimiPath);
@@ -649,7 +666,6 @@ function invokesKimiStatement(words: string[]): boolean {
       if (name === 'arch') {
         takesValue = ['-arch', '-d', '-e'].includes(option);
       } else if (short) {
-        const valueAt = Array.from(option.slice(1)).findIndex(flag => optionsWithValues?.short?.includes(flag));
         takesValue = valueAt === option.length - 2 && valueAt >= 0;
       } else {
         takesValue = optionsWithValues?.long?.includes(option.slice(2)) ?? false;

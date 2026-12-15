@@ -180,6 +180,10 @@ for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requ
       "bash -lc 'rg -n \"/opt/homebrew/bin/kimi\" docs'",
       'rg -n kimi-cli', 'rg -n kimi_cli docs', 'grep -rn "python -m kimi_cli" docs', 'ls ../docs/kimi.md',
       'uvx ruff check kimi', 'uv run pytest -k kimi', 'uv run --module=pytest', 'pipx run black kimi.py', 'python3 -m pytest -k kimi_cli', 'python3 --check-hash-based-pycs default -m pytest', 'npx prettier --check kimi.md', 'npx -p eslint eslint .',
+      'script -qF /dev/null rg -n kimi docs', 'script -t 3 /dev/null echo kimi',
+      "script -Ocapture.log -c 'rg -n kimi docs' /dev/null", 'script -mclassic -c "echo kimi" /dev/null',
+      "npx -c 'echo kimi'", "npm exec --call='rg -n kimi docs'", 'uv run --with pytest python -m unittest',
+      'uv run --with=rich echo kimi', 'uv run -pmock pytest -k kimi', 'uv run --with kimi-cli-extra pytest',
       'script -q /dev/null rg -n kimi docs', 'script -q /dev/null echo ok', 'watch -n 5 "rg -n kimi docs"', 'watch -x rg -n kimi docs',
     ]) {
       const outcome = await c.assert({ ...record, commands: [command] }, fixture).then(result => result.assertions.includes('completed-PONG') ? 'accepted' : 'not completed', String);
@@ -231,6 +235,12 @@ for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requ
       'npx @moonshot-ai/kimi-code --version', 'npx -y @moonshot-ai/kimi-code@latest', 'npx --package @moonshot-ai/kimi-code kimi', 'bunx @moonshot-ai/kimi-code',
       "watch 'kimi --version'", 'watch -n 5 "kimi --version"', "watch -n 5 'uvx kimi-cli'", 'watch -x kimi', 'watch -n 1 -x kimi-cli',
       'script -q /dev/null kimi', 'script -q /dev/null kimi --version', "script -q -c 'kimi --version' /dev/null", 'script --command "kimi --version" log.txt',
+      'script -F /dev/null kimi', 'script -qF /dev/null kimi --version', 'script -F -t 3 /dev/null kimi',
+      'script -mclassic -c "kimi --version" /dev/null', 'script -Ocapture.log -qc "kimi --version" /dev/null',
+      'script -c "echo ok" /opt/bin/kimi', 'script --command="echo ok" ../bin/kimi',
+      'uv run --with kimi-cli python -V', 'uv run --with=Kimi_CLI==1.0 python -V',
+      "npx -c 'kimi --version'", "npx --call='kimi --version'", "npm exec --call 'kimi --version'",
+      'npx -c"kimi --version"', "npm exec --call='echo ok; kimi --version'",
       'script -qc kimi /dev/null', 'script -qec "kimi --version" /dev/null', 'script -c"kimi --version" /dev/null', 'script -F /dev/stdout -c kimi /dev/null',
       'bun x @moonshot-ai/kimi-code', 'npm exec --package @moonshot-ai/kimi-code -- kimi-code', 'pnpm dlx @moonshot-ai/kimi-code', 'npx -p@moonshot-ai/kimi-code kimi-code',
       'uvx --with kimi-cli kimi', 'uv tool run --with=kimi-cli python -m kimi_cli', 'uv run --module=kimi_cli', 'uv run --module kimi_cli',
