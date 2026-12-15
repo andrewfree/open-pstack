@@ -85,6 +85,9 @@ describe('Claude evidence across two native turns', () => {
     await expect(twoTurns(() => agent.slice(3), agent.slice(0, 3))).rejects.toThrow('Claude background Agent task identity mismatch');
   });
   test.each([
+    ['a shell reusing a turn-1 Read id', [use('file-read', 'Read', { file_path: 'README.md' })], () => shell('file-read', 'pwd')],
+    ['a Read reusing a turn-1 Read id', [use('file-read', 'Read', { file_path: 'README.md' })],
+      () => [use('file-read', 'Read', { file_path: 'CHANGELOG.md' })]],
     ['an Agent reusing a turn-1 shell id', [], () => withId(nativeAgent(), 'agent-call', 'shell')],
     ['a shell reusing a turn-1 shell id with another command', [], () => shell('shell', 'ls')],
     ['the same shell command under a turn-1 shell id', [], () => shell('shell', 'pwd')],

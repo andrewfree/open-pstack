@@ -12,7 +12,7 @@ The ownership table below says which features a changed path reaches. `SKILL.md`
 | `assets` | Installed UI/resource surface for each actual consumer found in the pinned plugin manifests |
 | `setup` | Installed setup/model configuration with byte-exact daily Claude file restoration before publication |
 | `runner` | Installed parent invoking real configured provider lanes |
-| `codexAppRoute` | The Codex `runner` feature, whose `app-route-1` case is the only one that drives the verifier's T3 prompt, completion, Codex app and nested Claude evidence checks from a Codex parent; these paths keep `project` ownership too |
+| `codexAppRoute` | Changes to `claude-evidence.ts` also reach `claude:kimi-cliproxy` for two-turn completion evidence. The Codex `runner` feature, whose `app-route-1` case is the only one that drives the verifier's T3 prompt, completion, Codex app and nested Claude evidence checks from a Codex parent; these paths keep `project` ownership too |
 | `tools` | Installed parent invoking the changed shipped CLI |
 | `project` | Native discovery/invocation of this verifier in both harnesses |
 | `nonRuntime` | Explicit ordinary repository documentation, policy, non-shipped assets, and unit-test paths; no plugin harness launch |

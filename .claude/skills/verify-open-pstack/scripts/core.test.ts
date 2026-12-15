@@ -66,7 +66,9 @@ describe('registry and ownership', () => {
   test('T3 prompt and evidence verifier files reach the Codex runner case that drives them', () => {
     const verifier = '.claude/skills/verify-open-pstack/scripts/';
     for (const file of ['t3-app.ts', 't3-prompt.ts', 't3-completion.ts', 'codex-app-evidence.ts', 'claude-evidence.ts']) {
-      expect(classify([{ filename: verifier + file }], registry).features).toEqual([...both('project-skill'), 'codex:runner'].sort());
+      const expected = [...both('project-skill'), 'codex:runner'];
+      if (file === 'claude-evidence.ts') expected.push('claude:kimi-cliproxy');
+      expect(classify([{ filename: verifier + file }], registry).features).toEqual(expected.sort());
     }
     for (const file of ['t3-app.test.ts', 'core.ts', 'harness.ts']) {
       expect(classify([{ filename: verifier + file }], registry).features).toEqual(both('project-skill'));

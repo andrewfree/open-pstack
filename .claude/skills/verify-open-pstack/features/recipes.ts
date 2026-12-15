@@ -466,7 +466,7 @@ const wrapperOptionsWithValues = new Map<string, { short?: string; long?: string
   ['setsid', {}],
   ['watch', { short: 'nq', long: ['interval', 'equexit'] }],
   ['script', { short: 'ctTBEIOmo', long: ['command', 'log-io', 'log-in', 'log-out', 'log-timing', 'logging-format', 'output-limit', 'echo'] }],
-  ['uv run', { short: 'pm', long: ['module', 'with', 'with-editable', 'with-requirements', 'python', 'package', 'directory', 'project', 'env-file',
+  ['uv run', { short: 'pmw', long: ['module', 'with', 'with-editable', 'with-requirements', 'python', 'package', 'directory', 'project', 'env-file',
     'extra', 'group', 'index', 'default-index', 'index-url', 'extra-index-url', 'config-file', 'cache-dir'] }],
   ['time', { short: 'fo', long: ['format', 'output'] }],
   ['timeout', timeoutOptions],
@@ -502,7 +502,7 @@ interface PackageRunner {
 }
 
 const packageRunners = new Map<string, PackageRunner>([
-  ['uv tool run', { spec: ['--from', '--with'], values: ['--with-editable', '--with-requirements', '--python', '-p', '--index', '--default-index',
+  ['uv tool run', { spec: ['--from', '--with', '-w'], values: ['--with-editable', '--with-requirements', '--python', '-p', '--index', '--default-index',
     '--index-url', '-i', '--extra-index-url', '--find-links', '-f', '--constraints', '-c', '--overrides', '--build-constraints', '-b',
     '--directory', '--project', '--cache-dir', '--config-file', '--env-file'] }],
   ['pipx run', { spec: ['--spec'], values: ['--python', '--index-url', '-i', '--pip-args', '--backend'] }],
@@ -517,8 +517,10 @@ packageRunners.set('uvx', packageRunners.get('uv tool run')!)
 function runsKimiPackage(words: string[], index: number, runner: PackageRunner): boolean {
   while (index < words.length) {
     const word = words[index++]!;
-    if (word === '--') return isKimiPackage(words[index]);
-    if (!word.startsWith('-')) return isKimiPackage(word);
+    if (word === '--' || !word.startsWith('-')) {
+      const executable = word === '--' ? words[index] : word;
+      return executable !== undefined && (isKimiName(executable) || isKimiPackage(executable));
+    }
     const [option, inline] = word.startsWith('--') && word.includes('=')
       ? [word.slice(0, word.indexOf('=')), word.slice(word.indexOf('=') + 1)]
       : [word, undefined];
@@ -561,7 +563,7 @@ const searchCommands = new Map<string, { short: string; long: string[] }>([
   ['grep', { short: 'ABCDdefm', long: ['after-context', 'before-context', 'context', 'devices', 'directories', 'regexp', 'file', 'max-count',
     'include', 'exclude', 'exclude-dir', 'exclude-from', 'label', 'binary-files'] }],
   ['rg', { short: 'ABCEMTdefgjmrt', long: ['after-context', 'before-context', 'context', 'encoding', 'max-columns', 'max-count', 'max-depth',
-    'glob', 'iglob', 'type', 'type-not', 'type-add', 'type-clear', 'threads', 'replace', 'regexp', 'file', 'sort', 'sortr', 'colors',
+    'glob', 'iglob', 'type', 'type-not', 'type-add', 'type-clear', 'threads', 'replace', 'regexp', 'file', 'sort', 'sortr', 'color', 'colors',
     'path-separator', 'pre', 'pre-glob', 'engine', 'max-filesize', 'dfa-size-limit', 'regex-size-limit', 'context-separator',
     'field-context-separator', 'field-match-separator', 'ignore-file', 'hostname-bin', 'hyperlink-format'] }],
 ]);
@@ -654,9 +656,11 @@ function invokesKimiStatement(words: string[]): boolean {
         if (isAnchoredKimiPath(words[index++])) return true;
         continue;
       }
-      if (name === 'uv run' && flag === '--with' && isKimiPackage(attached ?? words[index])) return true;
-      if (name === 'uv run' && (flag === '-m' || flag === '--module')
-          && (attached ?? words[index])?.split('.')[0] === 'kimi_cli') return true;
+      if (name === 'uv run' && (flag === '-w' || flag === '--with') && isKimiPackage(attached ?? words[index])) return true;
+      if (name === 'uv run' && (flag === '-m' || flag === '--module')) {
+        // The module is the command. Remaining words belong to it, including test selectors.
+        return (attached ?? words[index])?.split('.')[0] === 'kimi_cli' || words.slice(index).some(isAnchoredKimiPath);
+      }
       if (name === 'watch' && (option === '--exec' || short && option.includes('x'))) watchExec = true;
       if (shell && short && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(option)) {
         return invokesKimi(words[index] ?? '') || words.slice(index + 1).some(isAnchoredKimiPath);
