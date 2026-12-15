@@ -466,8 +466,16 @@ const wrapperOptionsWithValues = new Map<string, { short?: string; long?: string
   ['setsid', {}],
   ['watch', { short: 'nq', long: ['interval', 'equexit'] }],
   ['script', { short: 'ctTBEIOmo', long: ['command', 'log-io', 'log-in', 'log-out', 'log-timing', 'logging-format', 'output-limit', 'echo'] }],
-  ['uv run', { short: 'pmw', long: ['module', 'with', 'with-editable', 'with-requirements', 'python', 'package', 'directory', 'project', 'env-file',
-    'extra', 'group', 'index', 'default-index', 'index-url', 'extra-index-url', 'config-file', 'cache-dir'] }],
+  // uv run --module is a mode switch. Options can precede the positional module.
+  ['uv run', { short: 'pwifPC', long: [
+    'with', 'with-editable', 'with-requirements', 'python', 'package', 'directory', 'project', 'env-file',
+    'extra', 'no-extra', 'group', 'no-group', 'only-group', 'no-editable-package', 'python-platform',
+    'index', 'default-index', 'index-url', 'extra-index-url', 'find-links', 'index-strategy', 'keyring-provider',
+    'upgrade-package', 'upgrade-group', 'resolution', 'prerelease', 'prerelease-package', 'fork-strategy',
+    'exclude-newer', 'exclude-newer-package', 'no-sources-package', 'reinstall-package', 'link-mode',
+    'config-setting', 'config-settings-package', 'no-build-isolation-package', 'no-build-package', 'no-binary-package',
+    'config-file', 'cache-dir', 'refresh-package', 'color', 'allow-insecure-host',
+  ] }],
   ['time', { short: 'fo', long: ['format', 'output'] }],
   ['timeout', timeoutOptions],
   ['gtimeout', timeoutOptions],
@@ -506,7 +514,7 @@ const packageRunners = new Map<string, PackageRunner>([
     '--index-url', '-i', '--extra-index-url', '--find-links', '-f', '--constraints', '-c', '--overrides', '--build-constraints', '-b',
     '--directory', '--project', '--cache-dir', '--config-file', '--env-file'] }],
   ['pipx run', { spec: ['--spec'], values: ['--python', '--index-url', '-i', '--pip-args', '--backend'] }],
-  ['npx', { spec: ['--package', '-p'], values: ['--cache', '--userconfig', '--registry'], shellCall: true }],
+  ['npx', { spec: ['--package', '-p'], values: ['--cache', '--userconfig', '--registry', '-w', '--workspace', '--prefix'], shellCall: true }],
   ['bunx', { spec: ['--package', '-p'], values: [] }],
 ]);
 packageRunners.set('uvx', packageRunners.get('uv tool run')!)
@@ -635,7 +643,7 @@ function invokesKimiStatement(words: string[]): boolean {
     const lookup = lookupCommands.has(name);
     if (!optionsWithValues && !lookup) break;
 
-    let commandLookup = false, watchExec = false;
+    let commandLookup = false, watchExec = false, uvModule = false;
     while (index < words.length && words[index]!.startsWith('-')) {
       const option = words[index++]!;
       if (option === '--') break;
@@ -657,9 +665,11 @@ function invokesKimiStatement(words: string[]): boolean {
         continue;
       }
       if (name === 'uv run' && (flag === '-w' || flag === '--with') && isKimiPackage(attached ?? words[index])) return true;
-      if (name === 'uv run' && (flag === '-m' || flag === '--module')) {
-        // The module is the command. Remaining words belong to it, including test selectors.
-        return (attached ?? words[index])?.split('.')[0] === 'kimi_cli' || words.slice(index).some(isAnchoredKimiPath);
+      if (name === 'uv run') {
+        const switches = short ? option.slice(1, valueAt < 0 ? undefined : valueAt + 1) : '';
+        if (option === '--module' || switches.includes('m')) uvModule = true;
+        if (option.startsWith('--module=')) return attached?.split('.')[0] === 'kimi_cli' || words.slice(index).some(isAnchoredKimiPath);
+        if (switches.includes('m') && option.slice(option.indexOf('m') + 1).split('.')[0] === 'kimi_cli') return true;
       }
       if (name === 'watch' && (option === '--exec' || short && option.includes('x'))) watchExec = true;
       if (shell && short && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(option)) {
@@ -676,6 +686,7 @@ function invokesKimiStatement(words: string[]): boolean {
       }
       if (takesValue && isAnchoredKimiPath(words[index++])) return true;
     }
+    if (uvModule) return words[index]?.split('.')[0] === 'kimi_cli' || words.slice(index).some(isAnchoredKimiPath);
     if (lookup || commandLookup) {
       if (words.slice(index).some(isKimiName)) return true;
       break;
