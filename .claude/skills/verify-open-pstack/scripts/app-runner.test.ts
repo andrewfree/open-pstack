@@ -45,6 +45,18 @@ test('the Codex parent resolves its own T3 route and proves catalog, async plan 
   expect(c.prompt(f)).toContain('"dropoutReason": null');
   expect(c.prompt(f)).toContain(`search set to ${target.providerInstanceId}`); expect(c.prompt(f)).not.toContain(target.model);
 });
+test('the app route prompt leaves the lane dispatch and turn lifecycle to the installed route', async () => {
+  const f = await fixture(), prompt = (await appCase(f)).prompt(f);
+  expect(prompt).toContain(`Work only inside ${f.dir}.`);
+  expect(prompt).toContain('follow the installed route for how to dispatch the lane and when to end a turn');
+  expect(prompt).toContain('Give the dispatch the title "App route lane".');
+  const text = prompt.replaceAll(f.dir, '');
+  expect(text).not.toContain('ends at your first final reply');
+  expect(text).not.toContain('in the foreground');
+  expect(text).not.toMatch(/\basync\b/);
+  const refusal = recipe('runner', 'codex', [], target).find(c => c.id === 'claude-route-refusal')!;
+  expect(refusal.prompt(f)).toContain('ends at your first final reply');
+});
 for (const [label, change] of [
   ['missing native catalog', (r: SessionRecord) => { r.appTools!.shift(); }],
   ['catalog after dispatch', (r: SessionRecord) => { [r.appTools![0], r.appTools![1]] = [r.appTools![1]!, r.appTools![0]!]; }],

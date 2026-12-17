@@ -152,7 +152,8 @@ export function validateAppTerminalReply(request: AppRequest, reply: JsonObject,
   if (status.pendingApproval !== null) throw new Error('T3 completion delivery has a pending approval');
   if (status.waitTimedOut !== false) throw new Error('T3 completion delivery wait did not report success');
   if (thread.pendingRequestCount !== 0) throw new Error('T3 completion delivery has a pending request');
-  if (!Array.isArray(thread.pendingBackgroundTasks) || thread.pendingBackgroundTasks.length !== 0) throw new Error('T3 completion delivery has a pending background task');
+  const background = thread.pendingBackgroundTasks === undefined ? [] : thread.pendingBackgroundTasks;
+  if (!Array.isArray(background) || background.length !== 0) throw new Error('T3 completion delivery has a pending background task');
 
   if (activity.items.length !== thread.itemCount) throw new Error('T3 completion delivery requires the complete activity list');
   const positions = activity.items.map((item: JsonObject) => item.position);
