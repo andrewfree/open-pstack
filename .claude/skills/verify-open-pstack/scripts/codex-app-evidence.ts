@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { assertAllowedWrite, forbiddenCommand, type NativeWritePolicy } from './command-policy.ts';
 import { matchesT3Prompt } from './t3-prompt.ts';
-import { validateDelegatedCompletion, type T3Completion, type T3NativeCall } from './t3-completion.ts';
+import { matchesDelegatedNotification, validateDelegatedCompletion, type T3Completion, type T3NativeCall } from './t3-completion.ts';
 import type { SessionRecord } from './types.ts';
 
 type ObjectValue = Record<string, unknown>;
@@ -117,17 +117,18 @@ function userPrompts(items: ObjectValue[], expected: Pick<CodexAppEvidenceOption
       if (!dispatched) continue;
       const args = object(item.arguments), taskId = string(dispatched.taskId, 'delegated task');
       if (args.mode !== 'async') continue;
-      const title = args.title === undefined ? '' : ` (${string(args.title, 'delegate title')})`;
+      const title = args.title === undefined ? undefined : string(args.title, 'delegate title');
       for (const terminal of items.slice(position + 1)) {
         if (terminal.tool !== 'task_status' || object(terminal.arguments).taskId !== taskId) continue;
         const result = nativeToolResult(terminal);
         if (!result || result.taskId !== taskId || result.status !== 'completed' || result.workState !== 'result_available'
           || result.hasPendingChildRuns !== false || result.hasPendingQuestion !== false || result.pendingApproval !== null
-          || typeof result.summary !== 'string' || !dispatched.childRunId || !dispatched.childThreadId
+          || typeof result.summary !== 'string' || typeof dispatched.childRunId !== 'string' || !dispatched.childRunId
+          || typeof dispatched.childThreadId !== 'string' || !dispatched.childThreadId
           || result.childRunId !== dispatched.childRunId || result.childThreadId !== dispatched.childThreadId
           || result.latestTerminalRunId !== dispatched.childRunId || result.latestTerminalStatus !== 'completed'
           || result.providerInstanceId !== dispatched.providerInstanceId || result.model !== dispatched.model) continue;
-        if (notification === `Delegated task ${taskId}${title} [completed]:\n${result.summary}`) matches.push(taskId);
+        if (matchesDelegatedNotification(notification, { taskId, title, childThreadId: dispatched.childThreadId, summary: result.summary }, 'codex')) matches.push(taskId);
       }
     }
     if (matches.length !== 1 || notified.has(matches[0]!)) throw new Error('Codex extra user message is not a bound delegated completion');
