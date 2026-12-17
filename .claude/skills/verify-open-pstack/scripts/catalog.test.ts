@@ -402,6 +402,9 @@ test('the full-access writer case requires the opted-in receipt and both nonces 
   const f = await fixture('claude'), c = recipe('runner', 'claude').find(c => c.id === 'full-access-writer')!;
   await c.prepare!(f);
   expect(c.prompt(f)).not.toContain('--writer-sandbox');
+  expect(c.prompt(f)).toContain('timeout: 600000');
+  expect(c.prompt(f)).toContain('without run_in_background');
+  expect(c.prompt(f)).toContain('t3_background_wait');
   const lines = await sheet(join(f.dir, 'full-access.sheet.md'));
   expect([lines.get('feature, refactoring'), lines.get('codex writer sandbox')]).toEqual([['codex:gpt-6.1-sol@max'], ['full-access']]);
   const page = await readFile(join(f.dir, 'full-access.page.html'), 'utf8');
@@ -428,6 +431,9 @@ test('the bounded writer case requires a bounded receipt from a sheet without th
   const f = await fixture('claude'), c = recipe('runner', 'claude').find(c => c.id === 'bounded-writer')!;
   await c.prepare!(f);
   expect(c.prompt(f)).not.toContain('--writer-sandbox');
+  expect(c.prompt(f)).toContain('timeout: 600000');
+  expect(c.prompt(f)).toContain('without run_in_background');
+  expect(c.prompt(f)).toContain('t3_background_wait');
   const path = join(f.dir, 'bounded.sheet.md');
   expect(await readFile(path, 'utf8')).not.toContain('codex writer sandbox:');
   expect((await sheet(path)).get('feature, refactoring')).toEqual(['codex:gpt-6.1-sol@low']);
