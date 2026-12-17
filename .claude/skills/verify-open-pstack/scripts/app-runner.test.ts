@@ -45,6 +45,12 @@ test('the Codex parent resolves its own T3 route and proves catalog, async plan 
   expect(c.prompt(f)).toContain('"dropoutReason": null');
   expect(c.prompt(f)).toContain(`search set to ${target.providerInstanceId}`); expect(c.prompt(f)).not.toContain(target.model);
 });
+test('the app route prompt leaves the lane dispatch mode to the installed route', async () => {
+  const f = await fixture(), prompt = (await appCase(f)).prompt(f);
+  expect(prompt).toContain('run every command and subagent in the foreground');
+  expect(prompt).toContain('not to this lane: dispatch it in the mode the installed route states');
+  expect(prompt).not.toMatch(/\basync\b/);
+});
 for (const [label, change] of [
   ['missing native catalog', (r: SessionRecord) => { r.appTools!.shift(); }],
   ['catalog after dispatch', (r: SessionRecord) => { [r.appTools![0], r.appTools![1]] = [r.appTools![1]!, r.appTools![0]!]; }],
