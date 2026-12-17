@@ -8,6 +8,14 @@ export function evidenceObject(value: unknown): EvidenceObject | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? { ...value } : undefined;
 }
 
+export function matchesDelegatedNotification(prompt: string | undefined,
+  expected: { taskId: string; title?: string; childThreadId: string; summary: string }, harness: 'claude' | 'codex'): boolean {
+  const label = expected.title === undefined ? '' : ` (${expected.title})`;
+  const notification = `Delegated task ${expected.taskId}${label}`, suffix = ` [completed]:\n${expected.summary}`;
+  return prompt === `${notification} in child thread ${expected.childThreadId}${suffix}`
+    || (harness === 'codex' && prompt === notification + suffix);
+}
+
 export function validateDelegatedCompletion(expected: T3Completion, dispatched: T3NativeCall, terminal: T3NativeCall,
   prompt: string | undefined, harness: 'claude' | 'codex'): void {
   const { taskId, title, summary, target } = expected;
@@ -37,8 +45,7 @@ export function validateDelegatedCompletion(expected: T3Completion, dispatched: 
   if (result.waitTimedOut !== false) throw new Error('Delegated completion wait did not report success');
   if (result.summary !== summary) throw new Error('Delegated completion status result summary mismatch');
 
-  const notification = `Delegated task ${taskId} (${title})`, suffix = ` [completed]:\n${summary}`;
-  const matchesLong = prompt === `${notification} in child thread ${launch.childThreadId}${suffix}`;
-  const matchesShort = harness === 'codex' && prompt === notification + suffix;
-  if (!matchesLong && !matchesShort) throw new Error('Native prompt does not match the delegated completion');
+  if (!matchesDelegatedNotification(prompt, { taskId, title, childThreadId: launch.childThreadId, summary }, harness)) {
+    throw new Error('Native prompt does not match the delegated completion');
+  }
 }
