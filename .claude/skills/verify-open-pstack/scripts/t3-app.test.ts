@@ -62,6 +62,11 @@ test('binds selected Kimi delivery ahead of the ordinary runner completion lane'
   const probe = { ...request, target: codexTarget, runnerTarget, completionTarget: ordinaryCompletion, kimiTarget: nestedLane };
   expect(validateAppReply(probe, deliveryReply(codexTarget), started).completion).toEqual(delivery);
 });
+test('accepts a delivery whose thread read omits the empty background task list', () => {
+  const r = deliveryReply(codexTarget);
+  delete (r.activity.thread as { pendingBackgroundTasks?: unknown }).pendingBackgroundTasks;
+  expect(validateAppReply({ ...completionCase, target: codexTarget, runnerTarget }, r, started).completion).toEqual(delivery);
+});
 test.each([['Claude', request], ['Codex with a runner baseline', { ...request, target: codexTarget, runnerTarget }]] as const)
   ('rejects a delivery for %s when the case does not designate a child', (_, probe) => {
     expect(() => validateAppReply(probe, deliveryReply(probe.target), started)).toThrow('did not designate a delegated child');
@@ -96,7 +101,7 @@ test.each<[string, (r: DeliveryReply) => void, string]>([
   ['pending request', r => { r.activity.thread.pendingRequestCount = 1; }, 'pending request'],
   ['pending background task', r => Object.assign(r.activity.thread, { pendingBackgroundTasks: [{ taskId: 'another-task' }] }), 'pending background task'],
   ['invalid background task list', r => Object.assign(r.activity.thread, { pendingBackgroundTasks: { length: 0 } }), 'pending background task'],
-  ['missing background task list', r => Object.assign(r.activity.thread, { pendingBackgroundTasks: undefined }), 'pending background task'],
+  ['null background task list', r => Object.assign(r.activity.thread, { pendingBackgroundTasks: null }), 'pending background task'],
   ['truncated activity list', r => { r.activity.items.pop(); }, 'complete activity list'],
   ['duplicate position', r => { r.activity.items[3]!.position = r.activity.items[2]!.position; }, 'unique activity positions'],
   ['negative activity position', r => { r.activity.items[3]!.position = -1; }, 'valid activity positions'],
