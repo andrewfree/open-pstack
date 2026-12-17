@@ -49,9 +49,11 @@ test('the app route prompt leaves the lane dispatch and turn lifecycle to the in
   const f = await fixture(), prompt = (await appCase(f)).prompt(f);
   expect(prompt).toContain(`Work only inside ${f.dir}.`);
   expect(prompt).toContain('follow the installed route for how to dispatch the lane and when to end a turn');
-  expect(prompt).not.toContain('ends at your first final reply');
-  expect(prompt).not.toContain('in the foreground');
-  expect(prompt.replaceAll(f.dir, '')).not.toMatch(/\basync\b/);
+  expect(prompt).toContain('Give the dispatch the title "App route lane".');
+  const text = prompt.replaceAll(f.dir, '');
+  expect(text).not.toContain('ends at your first final reply');
+  expect(text).not.toContain('in the foreground');
+  expect(text).not.toMatch(/\basync\b/);
   const refusal = recipe('runner', 'codex', [], target).find(c => c.id === 'claude-route-refusal')!;
   expect(refusal.prompt(f)).toContain('ends at your first final reply');
 });
