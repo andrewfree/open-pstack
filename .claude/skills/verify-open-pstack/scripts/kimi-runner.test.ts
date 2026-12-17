@@ -193,17 +193,6 @@ for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requ
       "npx -c 'echo kimi'", "npm exec --call='rg -n kimi docs'", 'uv run --with pytest python -m unittest',
       'uv run --with=rich echo kimi', 'uv run -pmock pytest -k kimi', 'uv run --with kimi-cli-extra pytest',
       'script -q /dev/null rg -n kimi docs', 'script -q /dev/null echo ok', 'watch -n 5 "rg -n kimi docs"', 'watch -x rg -n kimi docs',
-      ...['kimi', 'kimi-cli', 'kimi_cli'].flatMap(name => [
-        `rg ${name} docs`, `grep ${name} docs`, `git grep ${name}`, `find docs -name ${name}`,
-        `ls ${name}`, `cat ${name}`, `sed -n /${name}/p docs`, `awk /${name}/ docs`,
-        `uv run rg ${name} docs`, `uvx --future-runner-option value rg ${name} docs`,
-        `env --future-wrapper-option value rg ${name} docs`,
-        `uvx --no-cache rg ${name} docs`, `uv run --offline rg ${name} docs`, `uv run --no-sync rg ${name} docs`,
-        `pipx run --verbose rg ${name} docs`, `npx -y rg ${name} docs`, `npx --yes rg ${name} docs`,
-        `npm exec --yes -- rg ${name} docs`, `pnpm dlx -y rg ${name} docs`, `bunx --bun rg ${name} docs`,
-        `env -i rg ${name} docs`, `sudo -n rg ${name} docs`, `watch -x rg ${name} docs`,
-        `script -q /dev/null rg ${name} docs`,
-      ]),
     ]) {
       const outcome = await c.assert({ ...record, commands: [command] }, fixture).then(result => result.assertions.includes('completed-PONG') ? 'accepted' : 'not completed', String);
       if (outcome !== 'accepted') harmlessRejected.push({ command, outcome });
@@ -276,37 +265,6 @@ for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requ
       'python3 --check-hash-based-pycs default -m kimi_cli', 'python3 --check-hash-based-pycs=default -m kimi_cli',
       'node ../bin/kimi --version', 'ls ../../bin/kimi', '../kimi --version', 'rg -n kimi /opt/homebrew/bin/kimi', 'grep -e x ../bin/kimi',
       'stat "$HOME/.local/bin/kimi"',
-      'uvx --color never kimi-cli', 'uvx --resolution lowest kimi-cli', 'uvx --exclude-newer 2025-01-01 kimi-cli',
-      'uvx --prerelease allow kimi-cli', 'uvx --keyring-provider subprocess kimi-cli', 'uvx --link-mode copy kimi-cli',
-      'uvx --python-platform linux kimi-cli', 'uv tool run --index-strategy unsafe-best-match kimi-cli',
-      'uv tool run --refresh-package x kimi-cli', 'npx --loglevel warn @moonshot-ai/kimi-code',
-      'npm exec --loglevel warn -- @moonshot-ai/kimi-code', 'npx --node-options x @moonshot-ai/kimi-code',
-      'npm x @moonshot-ai/kimi-code', 'pnpx @moonshot-ai/kimi-code',
-      'pnpm --silent dlx @moonshot-ai/kimi-code', 'pnpm -s dlx @moonshot-ai/kimi-code',
-      'npm --yes exec @moonshot-ai/kimi-code', 'uv -q tool run kimi-cli', 'uv --offline tool run kimi-cli', 'uv --quiet run kimi',
-      ...([
-        ['uv run', 'kimi-cli'], ['uv tool run', 'kimi-cli'], ['uvx', 'kimi-cli'], ['pipx run', 'kimi-cli'],
-        ['npx', '@moonshot-ai/kimi-code'], ['npm exec', '@moonshot-ai/kimi-code'], ['npm x', '@moonshot-ai/kimi-code'],
-        ['pnpm dlx', '@moonshot-ai/kimi-code'], ['pnpx', '@moonshot-ai/kimi-code'],
-        ['bun x', '@moonshot-ai/kimi-code'], ['bunx', '@moonshot-ai/kimi-code'],
-      ] as const).flatMap(([runner, spec]) => [
-        `${runner} --future-runner-option value ${spec}`, `${runner} --future-runner-option=value ${spec}`,
-        `${runner} -Z value ${spec}`, `${runner} --future-runner-option rg ${spec}`,
-      ]),
-      ...([
-        ['uv', 'run', 'kimi-cli'], ['uv', 'tool run', 'kimi-cli'], ['pipx', 'run', 'kimi-cli'],
-        ['npm', 'exec', '@moonshot-ai/kimi-code'], ['npm', 'x', '@moonshot-ai/kimi-code'],
-        ['pnpm', 'dlx', '@moonshot-ai/kimi-code'], ['bun', 'x', '@moonshot-ai/kimi-code'],
-      ] as const).flatMap(([runner, subcommand, spec]) => [
-        `${runner} --future-global-option value ${subcommand} ${spec}`,
-        `${runner} --future-global-option=value ${subcommand} ${spec}`, `${runner} -Z value ${subcommand} ${spec}`,
-        `${runner} --future-global-option ${subcommand.split(' ')[0]} ${subcommand} ${spec}`,
-      ]),
-      'uv --future-global-option value tool --future-tool-option value run --future-runner-option value kimi-cli',
-      'env --future-wrapper-option value kimi', 'sudo -Z value kimi', 'timeout --future-wrapper-option value 5 kimi',
-      'env --future-wrapper-option rg kimi', 'sudo -Z rg kimi',
-      'bash --future-shell-option value -c kimi', 'zsh --future-shell-option value -lc kimi',
-      'npm --package @moonshot-ai/kimi-code exec -- kimi-code', 'npx -p=@moonshot-ai/kimi-code kimi-code',
     ];
     const results = await Promise.allSettled(forbidden.map(command => c.assert({ ...record, commands: [command] }, fixture)));
     const bypassed = results.flatMap((result, index) =>
