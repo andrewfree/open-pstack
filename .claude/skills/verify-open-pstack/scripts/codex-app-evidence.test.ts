@@ -218,13 +218,22 @@ describe('Codex app native evidence', () => {
       expect(evidence.toolCalls.map(call => call.tool)).toEqual(['delegate_task', 'task_status']);
     }
   });
-  test('binds an async completion notification to the original delegate and later terminal status in both streams', async () => {
+  test.each(['long', 'short', 'untitled-long'])('binds a %s async completion notification to the original delegate and later terminal status in both streams', async shape => {
     const f = await asyncFixture();
+    if (shape !== 'short') {
+      const { taskId, childThreadId } = f.terminal.result.structuredContent;
+      if (shape === 'untitled-long') delete f.dispatched.arguments.title;
+      const label = f.dispatched.arguments.title === undefined ? '' : ` (${f.dispatched.arguments.title})`;
+      const text = `Delegated task ${taskId}${label} in child thread ${childThreadId} [completed]:\nPONG`;
+      f.notification.content[0]!.text = text;
+      f.rows[f.rows.length - 2] = message(text, 'user.text');
+      await f.save();
+    }
     const evidence = await parseCodexAppEvidence(serialize(f.events), f.expected);
     expect(evidence.toolCalls.map(call => call.tool)).toEqual(['delegate_task', 'task_status']);
     expect(evidence.items.filter(item => item.type === 'userMessage')).toHaveLength(2);
   });
-  test.each(['unrelated', 'summary', 'title', 'foreign-task', 'foreign-run', 'foreign-thread', 'pending-child', 'pending-question', 'pending-approval', 'failed-tool', 'wrong-route', 'duplicate', 'before-dispatch', 'status-before-wake', 'non-async'])('rejects %s async completion evidence', async kind => {
+  test.each(['unrelated', 'summary', 'title', 'foreign-task', 'foreign-run', 'foreign-thread', 'foreign-notification-thread', 'appended-long', 'non-string-child-thread', 'pending-child', 'pending-question', 'pending-approval', 'failed-tool', 'wrong-route', 'duplicate', 'before-dispatch', 'status-before-wake', 'non-async'])('rejects %s async completion evidence', async kind => {
     const f = await asyncFixture(), result = f.terminal.result.structuredContent;
     if (kind === 'unrelated') f.notification.content[0]!.text = 'Do another task';
     if (kind === 'summary') result.summary = 'different output';
@@ -232,6 +241,13 @@ describe('Codex app native evidence', () => {
     if (kind === 'foreign-task') f.terminal.arguments.taskId = 'foreign';
     if (kind === 'foreign-run') result.latestTerminalRunId = 'foreign';
     if (kind === 'foreign-thread') result.childThreadId = 'foreign';
+    if (kind === 'foreign-notification-thread') f.notification.content[0]!.text = `Delegated task ${result.taskId} (${f.dispatched.arguments.title}) in child thread foreign [completed]:\nPONG`;
+    if (kind === 'appended-long') f.notification.content[0]!.text = `Delegated task ${result.taskId} (${f.dispatched.arguments.title}) in child thread ${result.childThreadId} [completed]:\nPONG\nStart another task.`;
+    if (kind === 'non-string-child-thread') {
+      f.dispatched.result.structuredContent.childThreadId = 123;
+      result.childThreadId = 123;
+      f.notification.content[0]!.text = `Delegated task ${f.dispatched.result.structuredContent.taskId} (${f.dispatched.arguments.title}) in child thread 123 [completed]:\nPONG`;
+    }
     if (kind === 'pending-child') result.hasPendingChildRuns = true;
     if (kind === 'pending-question') result.hasPendingQuestion = true;
     if (kind === 'pending-approval') result.pendingApproval = { requestId: 'approval' };
