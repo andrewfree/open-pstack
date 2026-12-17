@@ -61,6 +61,44 @@ async function fixture(): Promise<{ expected: ClaudeEvidenceOptions; events: Eve
 }
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
+describe('Claude evidence across two native turns', () => {
+  async function twoTurns(second: (f: Awaited<ReturnType<typeof fixture>>) => Event[], first: Event[] = []) {
+    const f = await fixture();
+    const init = f.events.find(event => event.subtype === 'init')!, terminal = f.events.find(event => event.type === 'result')!;
+    f.events.splice(f.events.indexOf(terminal), 0, ...first);
+    f.events.splice(f.events.indexOf(terminal) + 1, 0, init, ...second(f), terminal);
+    return parseClaudeEvidence(serialize(f.events), { ...f.expected, completionCalls: new Map() });
+  }
+  const withId = (events: Event[], from: string, to: string): Event[] => JSON.parse(JSON.stringify(events).replaceAll(`"${from}"`, `"${to}"`));
+  const shell = (id: string, command: string, output = '/operator/inherited-workspace', isError = false): Event[] => [
+    use(id, 'Bash', { command }), result(id, output, { stdout: output, stderr: '', interrupted: false }, isError)];
+  test('accepts and records an Agent call made wholly in the second turn', async () => {
+    const agent = nativeAgent(), proof = await twoTurns(() => agent);
+    expect(proof.session.nativeAgents).toEqual([{ subagentType: 'general-purpose', model: agent[2]!.tool_use_result.resolvedModel, completed: true, output: 'PONG' }]);
+  });
+  test('does not bind a turn-1 Skill to a source injected in turn 2', async () => {
+    const check = twoTurns(f => { const [moved] = f.events.splice(5, 1); return [moved!]; });
+    await expect(check).rejects.toThrow('Claude skill source has no unique native invocation');
+  });
+  test('does not credit a turn-1 background Agent with a completion that arrives in turn 2', async () => {
+    const agent = backgroundAgent();
+    await expect(twoTurns(() => agent.slice(3), agent.slice(0, 3))).rejects.toThrow('Claude background Agent task identity mismatch');
+  });
+  test.each([
+    ['a shell reusing a turn-1 Read id', [use('file-read', 'Read', { file_path: 'README.md' })], () => shell('file-read', 'pwd')],
+    ['a Read reusing a turn-1 Read id', [use('file-read', 'Read', { file_path: 'README.md' })],
+      () => [use('file-read', 'Read', { file_path: 'CHANGELOG.md' })]],
+    ['an Agent reusing a turn-1 shell id', [], () => withId(nativeAgent(), 'agent-call', 'shell')],
+    ['a shell reusing a turn-1 shell id with another command', [], () => shell('shell', 'ls')],
+    ['the same shell command under a turn-1 shell id', [], () => shell('shell', 'pwd')],
+    ['a conflicting result for a turn-1 shell id', [], () => shell('shell', 'pwd', 'failed', true).slice(1)],
+    ['a shell reusing a turn-1 Agent id', nativeAgent(), () => shell('agent-call', 'pwd')],
+    ['a Skill reusing a turn-1 Skill id', [], (f: Awaited<ReturnType<typeof fixture>>) => f.events.slice(3, 6).map(event => ({ ...event }))],
+  ] as const)('rejects %s in the second turn', async (_kind, first, second) => {
+    await expect(twoTurns(second, [...first])).rejects.toThrow('Reused Claude tool id across native turns');
+  });
+});
+
 describe('Claude native candidate evidence', () => {
   test('does not borrow an Agent result from the next native turn', async () => {
     const f = await fixture();

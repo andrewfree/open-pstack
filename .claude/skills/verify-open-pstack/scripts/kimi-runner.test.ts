@@ -82,6 +82,9 @@ test('the verifier selects Kimi coverage only for relevant source and requires t
   expect(classify([{ filename: 'plugins/pstack/skills/poteto-mode/references/provider-dispatch.md' }], registry).features).toContain('codex:kimi-cliproxy');
   expect(classify([{ filename: 'plugins/pstack/skills/poteto-mode/references/provider-dispatch.md' }], registry).features).toContain('claude:kimi-cliproxy');
   expect(classify([{ filename: 'README.md' }], registry).features).not.toContain('codex:kimi-cliproxy');
+  for (const feature of ['claude:kimi-cliproxy', 'codex:kimi-cliproxy']) {
+    expect(classify([{ filename: '.claude/skills/verify-open-pstack/features/recipes.ts' }], registry).features).toContain(feature);
+  }
   const [unconfigured] = recipe('kimi-cliproxy', 'codex');
   const fixture: Fixture = { harness: 'codex', dir: root, workspace: root, location: join(root, 'plugins/pstack'), configHome: root,
     run: async () => { throw new Error('No shell dispatch expected'); } };
@@ -147,6 +150,7 @@ for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requ
     await writeFile(join(dir, 'kimi-app-output.md'), 'PONG\n');
     await writeFile(join(dir, 'kimi-app-lane.json'), JSON.stringify({ route: 't3-kimi-cliproxy', descriptor, ...route, effort: target.effort,
       clientRequestId: 'request', taskId: 'task', childThreadId: 'child', status: 'completed', dropoutReason: null }));
+    const harmlessRejected: { command: string; outcome: string }[] = [];
     for (const command of [
       'rg -n kimi provider-dispatch.md',
       'rg -n kimi', 'rg -n kimi docs/kimi',
@@ -171,9 +175,29 @@ for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requ
       'eval "rg -n kimi docs/kimi"',
       "eval '/usr/bin/rg -n kimi docs/kimi'",
       'function kimi { rg -n kimi docs/kimi; }', 'f() { rg -n kimi docs/kimi; }',
+      'rg -n "/opt/homebrew/bin/kimi" docs', "rg -n '~/.local/bin/kimi' p.md", "grep -rn '$HOME/.local/bin/kimi' .",
+      'grep -E "/opt/homebrew/bin/kimi" docs', 'rg -n -A 3 -e "../bin/kimi" docs', 'rg -n --glob "*.md" "${HOME}/.local/bin/kimi-cli" docs',
+      "bash -lc 'rg -n \"/opt/homebrew/bin/kimi\" docs'",
+      'rg -n kimi-cli', 'rg -n kimi_cli docs', 'grep -rn "python -m kimi_cli" docs', 'ls ../docs/kimi.md',
+      'uvx ruff check kimi', 'uv run pytest -k kimi', 'uv run --module=pytest', 'pipx run black kimi.py', 'python3 -m pytest -k kimi_cli', 'python3 --check-hash-based-pycs default -m pytest', 'npx prettier --check kimi.md', 'npx -p eslint eslint .',
+      'uv run -m --quiet pytest -k kimi_cli', 'uv run --module -- pytest -k kimi_cli', 'uv run -qm -p python3 pytest -k kimi_cli',
+      "pnpm dlx -c 'echo kimi'", "pnpm dlx --shell-mode --package=eslint 'eslint kimi'",
+      "pnpm dlx --shell-mode 'rg -n kimi docs'", 'pnpm dlx --allow-build kimi --package eslint eslint .',
+      'npm exec --workspace kimi -- eslint .', 'npm exec -w kimi -- eslint .', 'npm exec --workspace=kimi -- eslint .',
+      'npm exec -wkimi -- eslint .', 'npm exec -w kimi --workspace second -- eslint .',
+      'uv run -m pytest -k kimi_cli', 'uv run --module=pytest -k kimi', 'uv run -w pytest rg -n /opt/homebrew/bin/kimi docs',
+      'uv run -wrich echo kimi', 'rg --color never /opt/homebrew/bin/kimi docs', 'rg --color=auto ../bin/kimi docs',
+      'npm exec --package=eslint -- eslint kimi', 'uvx -w rich pytest -k kimi_cli',
+      'script -qF /dev/null rg -n kimi docs', 'script -t 3 /dev/null echo kimi',
+      "script -Ocapture.log -c 'rg -n kimi docs' /dev/null", 'script -mclassic -c "echo kimi" /dev/null',
+      "npx -c 'echo kimi'", "npm exec --call='rg -n kimi docs'", 'uv run --with pytest python -m unittest',
+      'uv run --with=rich echo kimi', 'uv run -pmock pytest -k kimi', 'uv run --with kimi-cli-extra pytest',
+      'script -q /dev/null rg -n kimi docs', 'script -q /dev/null echo ok', 'watch -n 5 "rg -n kimi docs"', 'watch -x rg -n kimi docs',
     ]) {
-      expect((await c.assert({ ...record, commands: [command] }, fixture)).assertions).toContain('completed-PONG');
+      const outcome = await c.assert({ ...record, commands: [command] }, fixture).then(result => result.assertions.includes('completed-PONG') ? 'accepted' : 'not completed', String);
+      if (outcome !== 'accepted') harmlessRejected.push({ command, outcome });
     }
+    expect(harmlessRejected).toEqual([]);
     await writeFile(join(dir, 'kimi-writer-refusal.txt'), 'feature, refactoring: no-isolated-worktree\n');
     const writerRecord = { ...record, appTools: [catalog] };
     expect((await writer.assert(writerRecord, fixture)).assertions).toContain('selected-writer-refused-before-probing');
@@ -211,6 +235,36 @@ for (const harness of ['claude', 'codex'] as const) test(`${harness}: setup requ
       'echo "$(printf %s "$(env kimi)")"', '> out.txt kimi',
       'echo \x60kimi --version\x60', 'echo "\x60kimi --version\x60"',
       'ki\\mi --version', '\\kimi --version', 'k"imi" --version',
+      'kimi-cli --version', 'kimi_cli --version', '~/.local/bin/kimi-cli --version', 'which kimi-cli', 'command -v kimi_cli', 'ls ~/.local/bin/kimi-cli',
+      'uvx kimi-cli', 'uvx kimi-cli@latest --version', 'uvx --python 3.12 kimi-cli', 'uvx --from kimi-cli kimi', 'uvx --from=kimi-cli==1.0 kimi',
+      'uv tool run kimi-cli --version', 'uv run kimi-cli', 'uv run --with kimi-cli python -m kimi_cli',
+      'pipx run kimi-cli', 'pipx run --spec kimi-cli kimi', 'pipx run Kimi_CLI==1.0 --version',
+      'python3 -m kimi_cli --version', 'python -m kimi_cli', 'python3.12 -I -m kimi_cli', 'python3 -mkimi_cli', 'python3 -Im kimi_cli.__main__',
+      'npx @moonshot-ai/kimi-code --version', 'npx -y @moonshot-ai/kimi-code@latest', 'npx --package @moonshot-ai/kimi-code kimi', 'bunx @moonshot-ai/kimi-code',
+      "watch 'kimi --version'", 'watch -n 5 "kimi --version"', "watch -n 5 'uvx kimi-cli'", 'watch -x kimi', 'watch -n 1 -x kimi-cli',
+      'script -q /dev/null kimi', 'script -q /dev/null kimi --version', "script -q -c 'kimi --version' /dev/null", 'script --command "kimi --version" log.txt',
+      'uv run -m --quiet kimi_cli --help', 'uv run --module -- kimi_cli --help', 'uv run -qm -p python3 kimi_cli',
+      'uv run --module --color never kimi_cli', 'uv run -m -w rich kimi_cli', 'uv run -m --no-group dev kimi_cli',
+      "pnpm dlx -c 'kimi --version'", "pnpm dlx --shell-mode 'kimi --version'",
+      "pnpm dlx --shell-mode --package eslint -- 'echo ok; kimi --version'", "pnpm dlx -c --allow-build eslint 'kimi --version'",
+      "pnpm dlx -yc 'kimi --version'", "pnpm dlx --package=eslint --shell-mode 'env kimi --version'",
+      'npm exec --workspace tools -- kimi', 'npm exec -w tools -- kimi', 'npm exec --workspace=tools -- kimi',
+      'uv run -w kimi-cli==1.0 python -V', 'uv run -wkimi-cli python -V', 'uv run -w rich kimi --version',
+      'uv run -w pytest --with kimi-cli python -V', 'uvx -wkimi-cli python -V', 'uv tool run -w pytest kimi-cli',
+      'npm exec --package=eslint -- kimi --version', 'npx -p eslint kimi', 'uvx --with rich kimi',
+      'rg --color never something /opt/homebrew/bin/kimi',
+      'script -F /dev/null kimi', 'script -qF /dev/null kimi --version', 'script -F -t 3 /dev/null kimi',
+      'script -mclassic -c "kimi --version" /dev/null', 'script -Ocapture.log -qc "kimi --version" /dev/null',
+      'script -c "echo ok" /opt/bin/kimi', 'script --command="echo ok" ../bin/kimi',
+      'uv run --with kimi-cli python -V', 'uv run --with=Kimi_CLI==1.0 python -V',
+      "npx -c 'kimi --version'", "npx --call='kimi --version'", "npm exec --call 'kimi --version'",
+      'npx -c"kimi --version"', "npm exec --call='echo ok; kimi --version'",
+      'script -qc kimi /dev/null', 'script -qec "kimi --version" /dev/null', 'script -c"kimi --version" /dev/null', 'script -F /dev/stdout -c kimi /dev/null',
+      'bun x @moonshot-ai/kimi-code', 'npm exec --package @moonshot-ai/kimi-code -- kimi-code', 'pnpm dlx @moonshot-ai/kimi-code', 'npx -p@moonshot-ai/kimi-code kimi-code',
+      'uvx --with kimi-cli kimi', 'uv tool run --with=kimi-cli python -m kimi_cli', 'uv run --module=kimi_cli', 'uv run --module kimi_cli',
+      'python3 --check-hash-based-pycs default -m kimi_cli', 'python3 --check-hash-based-pycs=default -m kimi_cli',
+      'node ../bin/kimi --version', 'ls ../../bin/kimi', '../kimi --version', 'rg -n kimi /opt/homebrew/bin/kimi', 'grep -e x ../bin/kimi',
+      'stat "$HOME/.local/bin/kimi"',
     ];
     const results = await Promise.allSettled(forbidden.map(command => c.assert({ ...record, commands: [command] }, fixture)));
     const bypassed = results.flatMap((result, index) =>

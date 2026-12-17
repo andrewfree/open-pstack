@@ -154,6 +154,7 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
   }
   const turns = inits.map((init, index) => ({
     number: index + 1, start: events.indexOf(init), end: events.indexOf(results[index]!),
+    invocations: new Set<string>(), results: new Set<string>(),
     tools: new Map<string, Tool>(), agents: new Map<string, AgentCall>(), appCalls: new Map<string, AppCall>(),
   }));
   if (turns.some(({ start, end }, index) => end <= start || (turns[index - 1]?.end ?? -1) >= start)) throw new Error('Claude terminal result precedes init');
@@ -194,6 +195,14 @@ export async function parseClaudeEvidence(text: string, expected: ClaudeEvidence
         if (name === 'Write' || name === 'Edit') await assertAllowedWrite(string(object(block.input).file_path, 'write target'), cwd, expected.writePolicy);
       }
       if (event.parent_tool_use_id != null || event.isReplay === true) continue;
+      const blockId = block.type === 'tool_use' ? block.id : block.type === 'tool_result' ? block.tool_use_id : undefined;
+      if (typeof blockId === 'string') {
+        const kind = block.type === 'tool_use' ? 'invocations' : 'results';
+        if (turns.some(earlier => earlier.number < turn.number && earlier[kind].has(blockId))) {
+          throw new Error('Reused Claude tool id across native turns');
+        }
+        turn[kind].add(blockId);
+      }
       if (event.type === 'assistant' && block.type === 'tool_use' && block.name === 'Agent') {
         const id = string(block.id, 'Agent tool id'), input = object(block.input), subagentType = string(input.subagent_type, 'Agent type');
         if (!Array.isArray(init.agents) || !init.agents.includes(subagentType)) throw new Error('Claude Agent type is absent from native inventory');
