@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { adapter, type Lane, type ParseResult } from "../registry/contract.ts";
@@ -30,6 +30,12 @@ const NO_IMPORTED_SERVERS_OR_HOOKS = {
   GROK_CODEX_HOOKS_ENABLED: "false",
 } as const;
 
+const NO_TELEMETRY = {
+  GROK_TELEMETRY_ENABLED: "false",
+  GROK_TELEMETRY_TRACE_UPLOAD: "false",
+  GROK_TELEMETRY_MIXPANEL_ENABLED: "false",
+} as const;
+
 const LOGIN = /\blogged in\b|\bYou are using XAI_API_KEY\.|\bYou are authenticated via deployment key\./i;
 
 const CLAUDE_PLUGIN_MANIFEST = ".claude-plugin/plugin.json";
@@ -58,8 +64,22 @@ function pluginPrefix(key: string): string | null {
   return nonBlank(at > 0 ? key.slice(0, at) : key);
 }
 
+function realPath(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+}
+
 function within(root: string, path: string): boolean {
-  return path.startsWith(`${root}${sep}`);
+  return path === root || path.startsWith(`${root}${sep}`);
+}
+
+function containedPath(realRoot: string | null, candidate: string): string | null {
+  if (realRoot === null) return candidate;
+  const canonical = realPath(candidate);
+  return canonical !== null && within(realRoot, canonical) ? canonical : null;
 }
 
 function addPluginNames(names: Set<string>, values: readonly (string | null)[]): void {
@@ -75,8 +95,11 @@ function directoryPluginNames(
   directory: string,
   manifests: readonly string[],
   exclusions: readonly string[],
-  names: Set<string>
+  names: Set<string>,
+  confinedRoot?: string
 ): void {
+  const realRoot = confinedRoot === undefined ? null : realPath(confinedRoot);
+  if (confinedRoot !== undefined && (realRoot === null || containedPath(realRoot, directory) === null)) return;
   let entries: string[];
   try {
     entries = readdirSync(directory);
@@ -86,17 +109,27 @@ function directoryPluginNames(
   for (const entry of entries) {
     if (exclusions.includes(entry)) continue;
     const plugin = join(directory, entry);
-    const declared = manifests.map((manifest) => manifestName(join(plugin, manifest))).find((name) => name !== null) ?? null;
+    if (containedPath(realRoot, plugin) === null) continue;
+    const validManifests = manifests
+      .map((manifest) => containedPath(realRoot, join(plugin, manifest)))
+      .filter((path): path is string => path !== null && existsSync(path));
+    const declared = validManifests.map((path) => manifestName(path)).find((name) => name !== null) ?? null;
     if (declared !== null) {
       names.add(declared);
-    } else if (manifests.some((manifest) => existsSync(join(plugin, manifest))) || existsSync(join(plugin, "hooks/hooks.json"))) {
-      names.add(entry);
+    } else {
+      const hooksPath = containedPath(realRoot, join(plugin, "hooks/hooks.json"));
+      if (validManifests.length > 0 || (hooksPath !== null && existsSync(hooksPath))) {
+        names.add(entry);
+      }
     }
   }
 }
 
 function marketplacePluginNames(root: string, names: Set<string>): void {
-  const index = object(readJson(join(root, ".claude-plugin/marketplace.json")));
+  const realRoot = realPath(root);
+  if (realRoot === null) return;
+  const indexPath = containedPath(realRoot, join(realRoot, ".claude-plugin/marketplace.json"));
+  const index = indexPath === null ? null : object(readJson(indexPath));
   const plugins = index?.plugins;
   const byName = Array.isArray(plugins) ? null : object(plugins);
   const listed: readonly JsonObject[] = Array.isArray(plugins)
@@ -107,12 +140,17 @@ function marketplacePluginNames(root: string, names: Set<string>): void {
   for (const plugin of listed) {
     addPluginNames(names, [nonBlank(plugin.name)]);
     const source = nonBlank(plugin.source);
-    if (source !== null && within(root, resolve(root, source))) {
-      addPluginNames(names, [manifestName(join(resolve(root, source), CLAUDE_PLUGIN_MANIFEST))]);
+    if (source !== null) {
+      const resolvedSource = containedPath(realRoot, resolve(realRoot, source));
+      const manifest = resolvedSource === null
+        ? null
+        : containedPath(realRoot, join(resolvedSource, CLAUDE_PLUGIN_MANIFEST));
+      if (manifest !== null) addPluginNames(names, [manifestName(manifest)]);
     }
   }
-  addPluginNames(names, [manifestName(join(root, CLAUDE_PLUGIN_MANIFEST))]);
-  directoryPluginNames(join(root, "plugins"), [CLAUDE_PLUGIN_MANIFEST], [], names);
+  const rootManifest = containedPath(realRoot, join(realRoot, CLAUDE_PLUGIN_MANIFEST));
+  if (rootManifest !== null) addPluginNames(names, [manifestName(rootManifest)]);
+  directoryPluginNames(join(realRoot, "plugins"), [CLAUDE_PLUGIN_MANIFEST], [], names, realRoot);
 }
 
 function claudeRootPluginNames(root: string, names: Set<string>): void {
@@ -160,12 +198,26 @@ export function discoverDisabledPlugins(cwd: string, sourceEnv: NodeJS.ProcessEn
 
 export function renderGrokSidecarConfig(lane: Lane, sourceEnv: NodeJS.ProcessEnv = process.env): string {
   const disabled = discoverDisabledPlugins(lane.cwd, sourceEnv);
-  return `[plugins]\ndisabled = [${disabled.map((name) => JSON.stringify(name)).join(", ")}]\n`;
+  return [
+    "[features]",
+    "telemetry = false",
+    "",
+    "[telemetry]",
+    "trace_upload = false",
+    "mixpanel_enabled = false",
+    "",
+    "[plugins]",
+    `disabled = [${disabled.map((name) => JSON.stringify(name)).join(", ")}]`,
+    "",
+  ].join("\n");
 }
 
-export function prepareGrokHome(directory: string, _lane: Lane, sourceEnv: NodeJS.ProcessEnv = process.env): void {
-  const rawSourceHome = nonBlank(sourceEnv.GROK_HOME)?.trim() ?? join(nonBlank(sourceEnv.HOME)?.trim() ?? homedir(), ".grok");
-  const resolvedSourceHome = resolve(rawSourceHome);
+export function prepareGrokHome(directory: string, lane: Lane, sourceEnv: NodeJS.ProcessEnv = process.env): void {
+  const baseHome = nonBlank(sourceEnv.HOME)?.trim() ?? homedir();
+  const explicitHome = nonBlank(sourceEnv.GROK_HOME)?.trim() ?? null;
+  const resolvedSourceHome = explicitHome !== null
+    ? resolve(lane.cwd, explicitHome)
+    : join(resolve(lane.cwd, baseHome), ".grok");
   const sourceAuth = join(resolvedSourceHome, "auth.json");
   const sidecarAuth = join(directory, "auth.json");
   if (resolvedSourceHome === resolve(directory) || !existsSync(sourceAuth) || existsSync(sidecarAuth)) return;
@@ -296,7 +348,11 @@ export const grok = adapter({
     kind: "allowlist",
     names: BASE_ALLOWLIST,
     prefixes: ENVIRONMENT_PREFIXES,
-    set: { ...NO_IMPORTED_SERVERS_OR_HOOKS, ...(sidecarDir !== null ? { GROK_HOME: sidecarDir } : {}) },
+    set: {
+      ...NO_IMPORTED_SERVERS_OR_HOOKS,
+      ...NO_TELEMETRY,
+      ...(sidecarDir !== null ? { GROK_HOME: sidecarDir } : {}),
+    },
   }),
   docs: {
     name: "Grok Build CLI",
@@ -312,7 +368,7 @@ export const grok = adapter({
       "Grok's `--tools` allowlist names the shell `run_terminal_cmd`. Grok's stream and error text call the same tool `run_terminal_command`, but Grok 1.0.46 drops the whole allowlist when `--tools` carries a name it does not recognize, such as `run_terminal_command`. After a Grok CLI upgrade, check the tool list in the init event.",
       "Grok imports MCP servers from Claude, Cursor, and Codex config, and `--tools` does not filter their tools. A Grok lane sets `GROK_CLAUDE_MCPS_ENABLED`, `GROK_CURSOR_MCPS_ENABLED`, and `GROK_CODEX_MCPS_ENABLED` to `false` so that none of the imported servers start, and passes `--deny 'MCPTool(*)'` so that it cannot call a tool from a server that Grok's own config or a trusted project's `.grok/config.toml` still starts. The init event's `mcp_servers` list shows what loaded.",
       "Grok also runs hooks it finds in Claude and Cursor config, so a lane would run the user's Claude Stop hooks at turn end. A Grok lane sets `GROK_CLAUDE_HOOKS_ENABLED`, `GROK_CURSOR_HOOKS_ENABLED` and `GROK_CODEX_HOOKS_ENABLED` to `false`. Grok 1.0.112 imports no Codex hooks; the switch keeps a later release from starting them.",
-      "Hooks from Claude plugins that Claude's `enabledPlugins` turns on still load in a lane, including any plugin Stop hook. Grok 1.0.112 has no per-run switch for them, and `GROK_CONFIG` does not apply `plugins.disabled`. Each Grok lane therefore sets `GROK_HOME` to its private `<receipt>.provider/` directory (0700) in both access modes, overriding an inherited `GROK_HOME`, so the user's `~/.grok/config.toml` is neither read nor changed. Before the preflight the runner writes `config.toml` there that lists under `[plugins] disabled` every plugin Grok 1.0.112 discovers: the keys and `installPath` manifests of Claude's `plugins/installed_plugins.json`, the marketplaces in `plugins/known_marketplaces.json` with their indexed, sourced and `plugins/*` plugins, the `enabledPlugins` keys of the user's `settings.json` and `settings.local.json`, and the plugin folders directly under `~/.claude/plugins/` (except `cache` and `marketplaces`), each under `HOME` and under `CLAUDE_CONFIG_DIR` when it is set; then the `enabledPlugins` keys of the project's `.claude/settings.json` and `.claude/settings.local.json`, and the plugin folders directly under the project's `.claude/plugins/` and `.grok/plugins/`. A missing or malformed file is skipped. The run-owned home carries only a symlink to the source home's `auth.json` when that file exists, so the `grok models` preflight keeps the stored login; the runner never reads or copies the file, and `XAI_API_KEY` needs no `auth.json`. Grok's own `[plugins]` settings in `~/.grok/config.toml` do not reach the lane, so the operator's plugin choices for interactive Grok stay theirs.",
+      "Without a private Grok home, hooks from Claude plugins that Claude's `enabledPlugins` turns on would still load in a lane, including any plugin Stop hook, because Grok 1.0.112 has no per-run switch for them and `GROK_CONFIG` does not apply `plugins.disabled`. Each Grok lane therefore sets `GROK_HOME` to its private `<receipt>.provider/` directory (0700) in both access modes, overriding an inherited `GROK_HOME`, so the user's `~/.grok/config.toml` is neither read nor changed. Because Grok 1.0.112 ignores `DO_NOT_TRACK` and the private home bypasses telemetry settings in `~/.grok/config.toml`, every Grok lane also sets `GROK_TELEMETRY_ENABLED`, `GROK_TELEMETRY_TRACE_UPLOAD`, and `GROK_TELEMETRY_MIXPANEL_ENABLED` to `false`, and writes `[features] telemetry = false`, `[telemetry] trace_upload = false`, `mixpanel_enabled = false`, plus `[plugins] disabled` into the sidecar `config.toml` before the preflight. The `disabled` list covers every plugin Grok 1.0.112 discovers: the keys and `installPath` manifests of Claude's `plugins/installed_plugins.json`, the marketplaces in `plugins/known_marketplaces.json` with their indexed, sourced and `plugins/*` plugins (canonicalized inside each marketplace root), the `enabledPlugins` keys of the user's `settings.json` and `settings.local.json`, and the plugin folders directly under `~/.claude/plugins/` (except `cache` and `marketplaces`), each under `HOME` and under `CLAUDE_CONFIG_DIR` when it is set; then the `enabledPlugins` keys of the project's `.claude/settings.json` and `.claude/settings.local.json`, and the plugin folders directly under the project's `.claude/plugins/` and `.grok/plugins/`. A missing, unresolvable or malformed file is skipped. The run-owned home carries only a symlink to the source home's `auth.json` when that file exists, so the `grok models` preflight keeps the stored login; the runner never reads or copies the file, and `XAI_API_KEY` needs no `auth.json`. Grok's own `[plugins]` settings in `~/.grok/config.toml` do not reach the lane, so the operator's plugin choices for interactive Grok stay theirs.",
     ],
   },
 });

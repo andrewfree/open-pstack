@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { access } from "../registry/contract.ts";
@@ -95,6 +95,9 @@ describe("grok launch", () => {
           GROK_CLAUDE_HOOKS_ENABLED: "false",
           GROK_CURSOR_HOOKS_ENABLED: "false",
           GROK_CODEX_HOOKS_ENABLED: "false",
+          GROK_TELEMETRY_ENABLED: "false",
+          GROK_TELEMETRY_TRACE_UPLOAD: "false",
+          GROK_TELEMETRY_MIXPANEL_ENABLED: "false",
         },
       });
     }
@@ -251,6 +254,37 @@ describe("grok plugin discovery", () => {
     expect(found).not.toContain("escaped");
   });
 
+  it("rejects marketplace directory and manifest symlinks that escape the marketplace root, and skips broken symlinks", () => {
+    const official = join(scratch, "marketplaces/symlink-test");
+    const outsideDir = join(scratch, "outside-plugin-dir");
+    const outsideFile = join(scratch, "outside-plugin.json");
+    manifest(outsideDir, "escaped-dir");
+    writeFileSync(outsideFile, JSON.stringify({ name: "escaped-manifest" }));
+    mkdirSync(join(official, "plugins/real-plugin/.claude-plugin"), { recursive: true });
+    writeFileSync(join(official, "plugins/real-plugin/.claude-plugin/plugin.json"), JSON.stringify({ name: "real-plugin" }));
+    mkdirSync(join(official, "plugins/symlink-manifest/.claude-plugin"), { recursive: true });
+    symlinkSync(outsideFile, join(official, "plugins/symlink-manifest/.claude-plugin/plugin.json"));
+    symlinkSync(outsideDir, join(official, "plugins/symlink-dir"));
+    symlinkSync(join(scratch, "does-not-exist"), join(official, "plugins/broken-dir"));
+    symlinkSync(outsideDir, join(official, "sourced-symlink-dir"));
+    mkdirSync(join(official, "sourced-symlink-file/.claude-plugin"), { recursive: true });
+    symlinkSync(outsideFile, join(official, "sourced-symlink-file/.claude-plugin/plugin.json"));
+    writeJson(join(official, ".claude-plugin/marketplace.json"), {
+      plugins: [
+        { name: "listed-dir", source: "./sourced-symlink-dir" },
+        { name: "listed-file", source: "./sourced-symlink-file" },
+      ],
+    });
+    writeJson(join(claudeHome(), "plugins/known_marketplaces.json"), {
+      official: { installLocation: official },
+    });
+    const found = discoverDisabledPlugins(project(), env());
+    expect(found).toEqual(["listed-dir", "listed-file", "real-plugin"]);
+    expect(found).not.toContain("escaped-dir");
+    expect(found).not.toContain("escaped-manifest");
+    expect(found).not.toContain("broken-dir");
+  });
+
   it("collects enabledPlugins keys from the user settings files, before the @", () => {
     writeJson(join(claudeHome(), "settings.json"), {
       enabledPlugins: { "papercuts@papercuts": true, "pstack@open-pstack": true, "": true, "   ": true, "  @market": true },
@@ -316,10 +350,11 @@ describe("grok plugin discovery", () => {
       enabledPlugins: { 'quoted"plugin@market': true, "back\\slash": true, "dup@one": true, "dup@two": true, plain: true },
     });
     manifest(join(project(), ".grok/plugins/dup"), "dup");
+    const expectedPrefix = "[features]\ntelemetry = false\n\n[telemetry]\ntrace_upload = false\nmixpanel_enabled = false\n\n[plugins]\n";
     expect(renderGrokSidecarConfig(lane({ cwd: project() }), env()))
-      .toBe('[plugins]\ndisabled = ["back\\\\slash", "dup", "plain", "quoted\\"plugin"]\n');
+      .toBe(`${expectedPrefix}disabled = ["back\\\\slash", "dup", "plain", "quoted\\"plugin"]\n`);
     expect(renderGrokSidecarConfig(lane({ cwd: join(scratch, "missing") }), env({ HOME: join(scratch, "nobody") })))
-      .toBe("[plugins]\ndisabled = []\n");
+      .toBe(`${expectedPrefix}disabled = []\n`);
   });
 });
 
@@ -333,7 +368,9 @@ describe("grok sidecar home", () => {
     const sidecar = grok.launch.sidecar!;
     expect(sidecar.output).toBeNull();
     expect(sidecar.config!.name).toBe("config.toml");
-    expect(sidecar.config!.content(lane({ cwd: join(scratch, "missing") }))).toBe("[plugins]\ndisabled = []\n");
+    expect(sidecar.config!.content(lane({ cwd: join(scratch, "missing") }))).toBe(
+      "[features]\ntelemetry = false\n\n[telemetry]\ntrace_upload = false\nmixpanel_enabled = false\n\n[plugins]\ndisabled = []\n"
+    );
     expect(sidecar.prepare).toBe(prepareGrokHome);
     for (const mode of ["read-only", "isolated-write"] as const) {
       expect(grok.environment(access(mode), "/tmp/receipt.json.provider")).toMatchObject({
@@ -341,6 +378,9 @@ describe("grok sidecar home", () => {
         set: {
           GROK_HOME: "/tmp/receipt.json.provider",
           GROK_CLAUDE_HOOKS_ENABLED: "false",
+          GROK_TELEMETRY_ENABLED: "false",
+          GROK_TELEMETRY_TRACE_UPLOAD: "false",
+          GROK_TELEMETRY_MIXPANEL_ENABLED: "false",
         },
       });
     }
@@ -372,15 +412,19 @@ describe("grok sidecar home", () => {
     expect(realpathSync(join(sidecar, "auth.json"))).toBe(realpathSync(join(scratch, "user-home/.grok/auth.json")));
   });
 
-  it("resolves a relative GROK_HOME so the auth.json symlink target stays absolute", () => {
-    const source = join(scratch, "rel-source-grok");
-    writeText(join(source, "auth.json"), '{"sentinel":"rel"}\n');
+  it("resolves a relative GROK_HOME against lane.cwd rather than process.cwd() so the auth.json symlink target stays accurate and absolute", () => {
+    const laneCwd = join(scratch, "lane-cwd");
+    const laneSource = join(laneCwd, ".rel-grok");
+    writeText(join(laneSource, "auth.json"), '{"sentinel":"lane-login"}\n');
+    const runnerRelativeSentinel = join(process.cwd(), ".rel-grok");
+    expect(existsSync(runnerRelativeSentinel)).toBe(false);
     const sidecar = join(scratch, "sidecar-rel");
     mkdirSync(sidecar);
-    prepareGrokHome(sidecar, lane(), env({ GROK_HOME: relative(process.cwd(), source) }));
+    prepareGrokHome(sidecar, lane({ cwd: laneCwd }), env({ GROK_HOME: ".rel-grok" }));
     const link = join(sidecar, "auth.json");
     expect(isAbsolute(readlinkSync(link))).toBe(true);
-    expect(realpathSync(link)).toBe(realpathSync(join(source, "auth.json")));
+    expect(realpathSync(link)).toBe(realpathSync(join(laneSource, "auth.json")));
+    expect(readFileSync(link, "utf8")).toBe('{"sentinel":"lane-login"}\n');
   });
 
   it("skips a missing auth.json and leaves the run-owned home as it was", () => {

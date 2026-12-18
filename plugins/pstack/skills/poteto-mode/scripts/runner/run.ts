@@ -14,7 +14,6 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { type AppRoute, appRoute } from "./registry/app-routes.ts";
 import { type Lane, type LaunchFacts, LaunchRefusal, type ParseResult } from "./registry/index.ts";
-import type { ProviderSidecar } from "./registry/contract.ts";
 import {
   ERROR_EVIDENCE_LIMIT,
   evidence,
@@ -86,31 +85,22 @@ function modelStreamPaths(receiptPath: string): { stdoutPath: string; stderrPath
   return { stdoutPath: `${receiptPath}.stdout`, stderrPath: `${receiptPath}.stderr` };
 }
 
-interface ReservedSidecar {
-  readonly facts: NonNullable<LaunchFacts["providerSidecar"]>;
-  readonly configContent: string | null;
-  readonly prepare: ProviderSidecar["prepare"];
-}
-
-function providerSidecar(lane: Lane): ReservedSidecar | null {
+function providerSidecarFacts(lane: Lane): NonNullable<LaunchFacts["providerSidecar"]> | null {
   const declared = lane.adapter.launch.sidecar;
   if (declared === null) return null;
   const directory = `${lane.receiptPath}.provider`;
   return {
-    facts: {
-      directory,
-      output: declared.output === null ? null : join(directory, declared.output),
-      config: declared.config === null ? null : join(directory, declared.config.name),
-    },
-    configContent: declared.config?.content(lane) ?? null,
-    prepare: declared.prepare,
+    directory,
+    output: declared.output === null ? null : join(directory, declared.output),
+    config: declared.config === null ? null : join(directory, declared.config.name),
   };
 }
 
 function reserveOutputs(lane: Lane): ModelStreams {
   const { stdoutPath, stderrPath } = modelStreamPaths(lane.receiptPath);
-  const sidecar = providerSidecar(lane);
-  const paths = [lane.outputPath, lane.receiptPath, stdoutPath, stderrPath, ...(sidecar === null ? [] : [sidecar.facts.directory])];
+  const declaredSidecar = lane.adapter.launch.sidecar;
+  const sidecar = providerSidecarFacts(lane);
+  const paths = [lane.outputPath, lane.receiptPath, stdoutPath, stderrPath, ...(sidecar === null ? [] : [sidecar.directory])];
   const resolved = paths.map((path) => resolve(path));
   if (new Set(resolved).size !== paths.length || resolved.includes(resolve(lane.promptPath))) {
     throw new UsageError("prompt, output, receipt, and stream paths must be distinct");
@@ -127,14 +117,14 @@ function reserveOutputs(lane: Lane): ModelStreams {
     created.push(stdoutPath);
     stderr = openSync(stderrPath, "wx", 0o600);
     created.push(stderrPath);
-    if (sidecar !== null) {
-      mkdirSync(sidecar.facts.directory, { mode: 0o700 });
-      created.push(sidecar.facts.directory);
-      if (sidecar.facts.config !== null && sidecar.configContent !== null) {
-        mkdirSync(dirname(sidecar.facts.config), { recursive: true, mode: 0o700 });
-        writeFileSync(sidecar.facts.config, sidecar.configContent, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    if (declaredSidecar !== null && sidecar !== null) {
+      mkdirSync(sidecar.directory, { mode: 0o700 });
+      created.push(sidecar.directory);
+      if (sidecar.config !== null && declaredSidecar.config !== null) {
+        mkdirSync(dirname(sidecar.config), { recursive: true, mode: 0o700 });
+        writeFileSync(sidecar.config, declaredSidecar.config.content(lane), { encoding: "utf8", mode: 0o600, flag: "wx" });
       }
-      sidecar.prepare?.(sidecar.facts.directory, lane, process.env);
+      declaredSidecar.prepare?.(sidecar.directory, lane, process.env);
     }
     return { stdout, stderr };
   } catch (error) {
@@ -190,7 +180,7 @@ export function childEnvironment(
   lane: Lane,
   source: NodeJS.ProcessEnv = process.env
 ): NodeJS.ProcessEnv {
-  const policy = lane.adapter.environment(lane.access, providerSidecar(lane)?.facts.directory ?? null);
+  const policy = lane.adapter.environment(lane.access, providerSidecarFacts(lane)?.directory ?? null);
   const keep = policy.kind === "allowlist"
     ? (key: string) => policy.names.includes(key) || policy.prefixes.some((prefix) => key.startsWith(prefix))
     : (key: string) => !policy.dropPrefixes.some((prefix) => key.startsWith(prefix));
@@ -789,7 +779,7 @@ async function executeLane(
   let facts: LaunchFacts = {
     sharedGitDir: null,
     gitProjectRoot: null,
-    providerSidecar: providerSidecar(lane)?.facts ?? null,
+    providerSidecar: providerSidecarFacts(lane),
   };
   if (needsSharedGitDir) {
     const discovery = await discoverSharedGitDir(lane.cwd, env, deadlineAt, cancellation);
@@ -865,7 +855,7 @@ async function executeLane(
       return { exitCode: statusExitCode(receipt.status), receipt };
     }
   }
-  const preflightArgs = preflight.argv(lane, providerSidecar(lane)?.facts ?? null);
+  const preflightArgs = preflight.argv(lane, providerSidecarFacts(lane));
   const runPreflight = async () => {
     const run = await runProcess(executable, preflightArgs, lane.cwd, env, null, deadlineAt, cancellation);
     const verdict = preflight.classify(run, lane);
@@ -1005,7 +995,7 @@ async function executeLane(
   } as const;
 
   const parsed: ParseResult | null = result.cancelledBy === null && !result.timedOut
-    ? adapter.parse({ ...result, sidecar: readIfPresent(providerSidecar(lane)?.facts.output) }, lane)
+    ? adapter.parse({ ...result, sidecar: readIfPresent(providerSidecarFacts(lane)?.output) }, lane)
     : null;
   const providerFailure = parsed?.kind === "provider-failure" ? parsed : null;
   const metadata = providerFailure?.metadata
@@ -1139,7 +1129,7 @@ export async function runLane(
   const progress: LaneProgress = {
     executable: null,
     preflight: {
-      argv: [lane.adapter.executable, ...lane.adapter.preflight.argv(lane, providerSidecar(lane)?.facts ?? null)],
+      argv: [lane.adapter.executable, ...lane.adapter.preflight.argv(lane, providerSidecarFacts(lane))],
       status: "not-run",
       evidence: "",
     },
@@ -1153,7 +1143,7 @@ export async function runLane(
       const launchArgs = lane.adapter.launch.argv(lane, {
         sharedGitDir: null,
         gitProjectRoot: null,
-        providerSidecar: providerSidecar(lane)?.facts ?? null,
+        providerSidecar: providerSidecarFacts(lane),
       });
       progress.argv = modelCommand(lane, lane.adapter.executable, null, childEnvironment(lane), launchArgs, promptPlaceholder(lane));
       return await executeLane(

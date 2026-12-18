@@ -751,24 +751,27 @@ process.exit(${scenario.endsWith("nonzero") ? 1 : 0});
 });
 
 describe("runLane", () => {
-  it("starts Grok with its imported MCP servers and hooks switched off", async () => {
+  it("starts Grok with its imported MCP servers, hooks and telemetry switched off", async () => {
     const captured = join(scratch, "grok-import-switches.txt");
     writeFileSync(join(bin, "grok"), fake.replace("const startedPath =",
       `appendFileSync(${JSON.stringify(captured)}, stage + " " + Object.entries(process.env)
-        .filter(([key]) => /^GROK_(CLAUDE|CURSOR|CODEX)_(MCPS|HOOKS)_ENABLED$/.test(key))
+        .filter(([key]) => /^GROK_(?:(CLAUDE|CURSOR|CODEX)_(MCPS|HOOKS)_ENABLED|TELEMETRY_(ENABLED|TRACE_UPLOAD|MIXPANEL_ENABLED))$/.test(key))
         .map(([key, value]) => key + "=" + value).sort().join(",") + "\\n");
 const startedPath =`));
     const inherited = {
       GROK_CLAUDE_MCPS_ENABLED: process.env.GROK_CLAUDE_MCPS_ENABLED,
       GROK_CLAUDE_HOOKS_ENABLED: process.env.GROK_CLAUDE_HOOKS_ENABLED,
+      GROK_TELEMETRY_ENABLED: process.env.GROK_TELEMETRY_ENABLED,
     };
     process.env.GROK_CLAUDE_MCPS_ENABLED = "true";
     process.env.GROK_CLAUDE_HOOKS_ENABLED = "true";
+    process.env.GROK_TELEMETRY_ENABLED = "true";
     try {
       const result = await runLane(laneOf(options("grok", "grok-mcp-env")));
       expect(result.exitCode).toBe(0);
       const switches = "GROK_CLAUDE_HOOKS_ENABLED=false,GROK_CLAUDE_MCPS_ENABLED=false,GROK_CODEX_HOOKS_ENABLED=false,"
-        + "GROK_CODEX_MCPS_ENABLED=false,GROK_CURSOR_HOOKS_ENABLED=false,GROK_CURSOR_MCPS_ENABLED=false";
+        + "GROK_CODEX_MCPS_ENABLED=false,GROK_CURSOR_HOOKS_ENABLED=false,GROK_CURSOR_MCPS_ENABLED=false,"
+        + "GROK_TELEMETRY_ENABLED=false,GROK_TELEMETRY_MIXPANEL_ENABLED=false,GROK_TELEMETRY_TRACE_UPLOAD=false";
       expect(readFileSync(captured, "utf8")).toBe(`preflight ${switches}\nmodel ${switches}\n`);
     } finally {
       for (const [key, value] of Object.entries(inherited)) {
@@ -824,7 +827,7 @@ console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,resul
     process.env.XAI_API_KEY = "xai-key";
     const input = options("grok", "grok-sidecar-home");
     const providerDir = `${input.receiptPath}.provider`;
-    const config = '[plugins]\ndisabled = ["papercuts", "thing"]\n';
+    const config = "[features]\ntelemetry = false\n\n[telemetry]\ntrace_upload = false\nmixpanel_enabled = false\n\n[plugins]\ndisabled = [\"papercuts\", \"thing\"]\n";
     try {
       const result = await runLane(laneOf(input));
       expect(result.exitCode).toBe(0);
@@ -856,14 +859,28 @@ console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,resul
     const providerDir = `${input.receiptPath}.provider`;
     try {
       expect((await runLane(laneOf(input))).exitCode).toBe(0);
+      const emptyConfig = "[features]\ntelemetry = false\n\n[telemetry]\ntrace_upload = false\nmixpanel_enabled = false\n\n[plugins]\ndisabled = []\n";
       expect(readFileSync(captured, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line))).toEqual([
-        { stage: "preflight", home: providerDir, config: "[plugins]\ndisabled = []\n", auth: "absent", apiKey: "xai-key" },
-        { stage: "model", home: providerDir, config: "[plugins]\ndisabled = []\n", auth: "absent", apiKey: "xai-key" },
+        { stage: "preflight", home: providerDir, config: emptyConfig, auth: "absent", apiKey: "xai-key" },
+        { stage: "model", home: providerDir, config: emptyConfig, auth: "absent", apiKey: "xai-key" },
       ]);
       expect(existsSync(join(providerDir, "auth.json"))).toBe(false);
       expect(existsSync(join(scratch, "grok-home", "auth.json"))).toBe(false);
     } finally {
       restoreXaiKey(inheritedKey);
+    }
+  });
+
+  it("evaluates sidecar config content once during a run and never inside childEnvironment", async () => {
+    const configSpy = spyOn(grok.launch.sidecar!.config!, "content");
+    try {
+      const input = options("grok", "grok-sidecar-once");
+      childEnvironment(laneOf(input));
+      expect(configSpy).toHaveBeenCalledTimes(0);
+      expect((await runLane(laneOf(input))).exitCode).toBe(0);
+      expect(configSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      configSpy.mockRestore();
     }
   });
 
@@ -2453,6 +2470,9 @@ describe("childEnvironment", () => {
       GROK_CLAUDE_HOOKS_ENABLED: "false",
       GROK_CURSOR_HOOKS_ENABLED: "false",
       GROK_CODEX_HOOKS_ENABLED: "false",
+      GROK_TELEMETRY_ENABLED: "false",
+      GROK_TELEMETRY_TRACE_UPLOAD: "false",
+      GROK_TELEMETRY_MIXPANEL_ENABLED: "false",
     };
     for (const mode of ["read-only", "isolated-write"] as const) {
       expect(childEnvironment(laneOf({ ...options("grok"), mode }), source)).toEqual(kept);
@@ -2491,6 +2511,7 @@ describe("childEnvironment", () => {
     const grokOnly = [
       "GROK_HOME", "XAI_API_KEY", "GROK_CLAUDE_MCPS_ENABLED", "GROK_CURSOR_MCPS_ENABLED", "GROK_CODEX_MCPS_ENABLED",
       "GROK_CLAUDE_HOOKS_ENABLED", "GROK_CURSOR_HOOKS_ENABLED", "GROK_CODEX_HOOKS_ENABLED",
+      "GROK_TELEMETRY_ENABLED", "GROK_TELEMETRY_TRACE_UPLOAD", "GROK_TELEMETRY_MIXPANEL_ENABLED",
     ];
     expect(Object.keys(childEnvironment(laneOf(options("grok")), source)).sort())
       .toEqual([...Object.keys(kept), ...grokOnly].sort());
