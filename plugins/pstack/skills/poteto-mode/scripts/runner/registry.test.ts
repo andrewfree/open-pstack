@@ -74,7 +74,7 @@ describe("registry data", () => {
 
   it("names no refused family in a role default", () => {
     const refused = REGISTRY.families.filter((entry) => refusalOf(entry.provider, entry.model) !== null).map((entry) => entry.name);
-    expect(refused).toEqual(["gemini-3.7-flash"]);
+    expect(refused).toEqual(["gemini-3.8-flash", "gemini-3.7-flash"]);
     expect(REGISTRY.roleDefaults.flatMap((entry) => entry.lanes).filter((lane) => refused.includes(lane))).toEqual([]);
   });
 
@@ -411,6 +411,22 @@ describe("role pointers and text scans", () => {
 });
 
 describe("resolveLane", () => {
+  it("refuses the released Antigravity Flash family and its variant IDs, while resolving Neon", () => {
+    for (const model of [
+      "gemini-3.8-flash",
+      "gemini-3.8-flash-low",
+      "gemini-3.8-flash-medium",
+      "gemini-3.8-flash-high",
+      "  GeMiNi-3.8-FLaSH-HiGH  ",
+    ]) {
+      expect(() => resolveLane(request({ provider: "agy", model, effort: "high" })))
+        .toThrow(`agy:${model} is refused:`);
+      expect(refusalOf("agy", model)).toContain("use agy:gemini-4-neon");
+    }
+    expect(resolveLane(request({ provider: "agy", model: "gemini-4-neon", effort: "high" })))
+      .toMatchObject({ family: { name: "gemini-4-neon" }, cliModel: "gemini-4-neon-high" });
+  });
+
   it("passes an unregistered pair to the CLI unchanged with any listed effort", () => {
     const lane = resolveLane(request({ parent: "claude", provider: "grok", model: "grok-4.5", effort: "high" }));
     expect(lane.family).toBeNull();

@@ -22,7 +22,7 @@ Model and provider facts for [`provider-dispatch.md`](provider-dispatch.md), whi
 | deepseek-flash | DeepSeek Flash (dsh) | dsh | deepseek-flash | max | low high max | - | optional | - |
 | deepseek-v4-pro | DeepSeek V4 Pro (dsh) | dsh | deepseek-v4-pro | max | low high max | - | optional | - |
 | amp-deepseek-v4.1-flash | DeepSeek V4.1 Flash (Amp) | amp | deepseek-v4.1-flash | default | default | - | optional | - |
-| gemini-3.8-flash | Gemini 3.8 Flash (Antigravity) | agy | gemini-3.8-flash | high | low medium high | - | optional | - |
+| gemini-3.8-flash | Gemini 3.8 Flash (Antigravity) | agy | gemini-3.8-flash | high | low medium high | - | refused | - |
 | composer-2.5 | Composer 2.5 (Cursor) | cursor | composer-2.5 | default | default | - | optional | - |
 | gemini-3.7-flash | Gemini 3.7 Flash (Cursor) | cursor | gemini-3.7-flash | high | low medium high | - | refused | - |
 | kimi-k3 | Kimi K3 | kimi | kimi-code/k3 | max | low high max | - | optional | - |
@@ -39,9 +39,6 @@ Effort in the model ID: for these families the effort selects the CLI model, and
 | swe-2 | max | `swe-2-max` |
 | swe-1.6 | default | `swe-1-6` |
 | amp-deepseek-v4.1-flash | default | `deepseek-v4.1-flash` |
-| gemini-3.8-flash | low | `gemini-3.8-flash-low` |
-| gemini-3.8-flash | medium | `gemini-3.8-flash-medium` |
-| gemini-3.8-flash | high | `gemini-3.8-flash-high` |
 | composer-2.5 | default | `composer-2.5` |
 | gemini-4-neon | low | `gemini-4-neon-low` |
 | gemini-4-neon | medium | `gemini-4-neon-medium` |
@@ -54,6 +51,7 @@ The runner refuses these before launch, with a usage error (exit 64) and no rece
 
 | Provider | Model prefix | Reason |
 | --- | --- | --- |
+| agy | `gemini-3.8-flash` | Antigravity CLI no longer lists gemini-3.8-flash in agy models (checked 1.5.27 through 1.6.0); use agy:gemini-4-neon |
 | cursor | `gemini-` | Gemini runs on the operator's Google plan through Antigravity, never Cursor's metered pool; use agy:gemini-4-neon |
 
 ## Kept predecessors and normalization
@@ -199,7 +197,7 @@ The runner refuses an access mode outside a provider's Access modes cell before 
 - Host prerequisites: none.
 - State paths: `~/.gemini/antigravity-cli/`, where the CLI writes conversations, `brain/`, logs, caches and `conversation_summaries.db`; the login is in the macOS keychain.
 - Child environment: only `PATH` `HOME` `USER` `LOGNAME` `SHELL` `TMPDIR` `LANG` `TERM` `COLORTERM` `TZ` `HTTP_PROXY` `HTTPS_PROXY` `NO_PROXY` `ALL_PROXY` `http_proxy` `https_proxy` `no_proxy` `all_proxy` `SSL_CERT_FILE` `SSL_CERT_DIR` `NODE_EXTRA_CA_CERTS`, and variables starting with `LC_`, `XDG_`.
-- Effort is part of the model ID. The runner passes the CLI model ID that the effort table gives for the requested effort and never passes `--effort`, because a variant ID with a conflicting `--effort` exits 1. A bare `gemini-3.8-flash` runs as `gemini-3.8-flash-high`. Issue #37 asked for Gemini 3.7 Flash, but `agy models` did not list it for the measured account. The runner registers Gemini 3.8 Flash and Gemini 4 Neon and never maps a 3.7 request to either.
+- Effort is part of the model ID. The runner passes the CLI model ID that the effort table gives for the requested effort and never passes `--effort`, because a variant ID with a conflicting `--effort` exits 1. The runner keeps `agy:gemini-3.8-flash` registered as a released pair and refuses it and its effort variants before launch. Use `agy:gemini-4-neon`. Issue #37 asked for Gemini 3.7 Flash, which `agy models` has never listed, so it stays unregistered and its ID passes through unmapped.
 - Read-only only. A lane runs agy's default mode, whose approval policy, not an OS sandbox, denies the write tool and every shell command. `--mode accept-edits` writes only through the edit tool and denies shell, and `--sandbox` blocks shell writes even in the cwd, so no agy mode is a bounded writer. The runner refuses an `isolated-write` lane before launch.
 - Headless agy cannot ask for approval. The first tool that needs it is denied, and the turn ends with exit 0, `status: "SUCCESS"` and a `denied_actions` list. Any `response` text is a preamble written before the denied tool, so the runner records a non-empty `denied_actions` as `child-failed`/70 whatever the response says.
 - Each lane writes a run-owned agent file, `.agents/agents/pstack-read-only.md`, in its private `<receipt>.provider/` directory (0700, the file 0600), and runs `--add-dir <that directory> --agent pstack-read-only`. The agent declares only `view_file`, no MCP servers and no skills. The lane keeps `view_file` and `manage_task` and loses web search, `read_url_content`, subagents, `schedule`, `send_message` and the browser. If the file is missing, agy exits 1 with `unknown agent`.

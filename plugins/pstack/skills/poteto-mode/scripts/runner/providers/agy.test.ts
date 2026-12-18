@@ -10,7 +10,7 @@ adapterSuite(agy);
 
 const fixture = (name: string): string => readFileSync(join(import.meta.dir, "fixtures/agy", name), "utf8");
 
-const lane = (request: Partial<LaneRequest> = {}) => testLane({ provider: "agy", model: "gemini-3.8-flash", effort: "medium", ...request });
+const lane = (request: Partial<LaneRequest> = {}) => testLane({ provider: "agy", model: "gemini-4-neon", effort: "medium", ...request });
 const run = (overrides: Partial<ModelRun>): ModelRun => ({ exitCode: 0, stdout: "", stderr: "", sidecar: null, ...overrides });
 const preflight = (exitCode: number, stdout: string, stderr = "", request: Partial<LaneRequest> = {}) =>
   agy.preflight.classify({ exitCode, stdout, stderr }, lane(request));
@@ -23,7 +23,7 @@ describe("agy launch", () => {
       "--output-format",
       "stream-json",
       "--model",
-      "gemini-3.8-flash-high",
+      "gemini-4-neon-high",
       "--add-dir",
       "/tmp/receipt.json.provider",
       "--agent",
@@ -34,19 +34,27 @@ describe("agy launch", () => {
     }
   });
 
-  it("refuses an isolated-write lane, efforts 3.8 Flash does not list, and never maps 3.7 Flash", () => {
+  it("refuses an isolated-write lane", () => {
     expect(() => lane({ mode: "isolated-write" }))
       .toThrow("provider agy does not support isolated-write; it supports only: read-only");
-    expect(() => lane({ effort: "max" })).toThrow("effort max is not offered for agy:gemini-3.8-flash; choose one of: low, medium, high");
+  });
+
+  it("refuses Gemini 3.8 Flash and its high variant with the Neon replacement", () => {
+    for (const model of ["gemini-3.8-flash", "gemini-3.8-flash-high"]) {
+      expect(() => lane({ model })).toThrow(/^agy:gemini-3\.8-flash(?:-high)? is refused: .*use agy:gemini-4-neon$/);
+    }
+  });
+
+  it("leaves Gemini 3.7 Flash unregistered", () => {
     const unregistered = lane({ model: "gemini-3.7-flash", effort: "default" });
     expect([unregistered.family, unregistered.cliModel]).toEqual([null, "gemini-3.7-flash"]);
   });
 
   it("maps each Gemini 4 Neon effort to its listed variant ID and refuses max", () => {
     for (const effort of ["low", "medium", "high", "xhigh"] as const) {
-      expect(lane({ model: "gemini-4-neon", effort }).cliModel).toBe(`gemini-4-neon-${effort}`);
+      expect(lane({ effort }).cliModel).toBe(`gemini-4-neon-${effort}`);
     }
-    expect(() => lane({ model: "gemini-4-neon", effort: "max" }))
+    expect(() => lane({ effort: "max" }))
       .toThrow("effort max is not offered for agy:gemini-4-neon; choose one of: low, medium, high, xhigh");
   });
 
@@ -77,24 +85,22 @@ describe("agy launch", () => {
 });
 
 describe("agy preflight", () => {
-  it("passes only when the lane's variant ID is a listed model, with fixed evidence", () => {
-    for (const effort of ["low", "medium", "high"] as const) {
-      expect(preflight(0, fixture("models-logged-in.txt"), "Fetching available models...\n", { effort }))
-        .toEqual({ kind: "passed", evidence: `model gemini-3.8-flash-${effort} listed` });
-    }
-  });
-
   it("passes each Gemini 4 Neon variant against agy 1.5.27's model list", () => {
     for (const effort of ["low", "medium", "high", "xhigh"] as const) {
-      expect(preflight(0, fixture("models-logged-in-1.5.27.txt"), "", { model: "gemini-4-neon", effort }))
+      expect(preflight(0, fixture("models-logged-in-1.5.27.txt"), "Fetching available models...\n", { effort }))
         .toEqual({ kind: "passed", evidence: `model gemini-4-neon-${effort} listed` });
     }
   });
 
+  it("records gemini-3.8-flash in the 1.3.6 fixture and its absence in the 1.5.27 fixture", () => {
+    expect(fixture("models-logged-in.txt")).toContain("gemini-3.8-flash-high");
+    expect(fixture("models-logged-in-1.5.27.txt")).not.toContain("gemini-3.8-flash");
+  });
+
   it("reads exit 0 without the variant as an unavailable model", () => {
-    expect(preflight(0, fixture("models-logged-in.txt"), "", { model: "gemini-3.7-flash", effort: "default" }))
+    expect(preflight(0, fixture("models-logged-in-1.5.27.txt"), "", { model: "gemini-3.7-flash", effort: "default" }))
       .toEqual({ kind: "unavailable-model" });
-    expect(preflight(0, "gemini-3.8-flash-medium-preview\tGemini\nother\tgemini-3.8-flash-medium\n")).toEqual({ kind: "unavailable-model" });
+    expect(preflight(0, "gemini-4-neon-medium-preview\tGemini\nother\tgemini-4-neon-medium\n")).toEqual({ kind: "unavailable-model" });
     expect(preflight(0, "")).toEqual({ kind: "unavailable-model" });
   });
 
@@ -102,7 +108,7 @@ describe("agy preflight", () => {
     expect(preflight(1, "", fixture("models-logged-out.stderr.txt"))).toEqual({ kind: "unauthenticated" });
     expect(preflight(2, "", fixture("models-logged-out.stderr.txt"))).toEqual({ kind: "inconclusive" });
     expect(preflight(1, "", "Error: network unreachable")).toEqual({ kind: "inconclusive" });
-    expect(preflight(1, fixture("models-logged-in.txt"))).toEqual({ kind: "inconclusive" });
+    expect(preflight(1, fixture("models-logged-in-1.5.27.txt"))).toEqual({ kind: "inconclusive" });
   });
 });
 
@@ -119,7 +125,7 @@ describe("agy parse", () => {
       },
     });
     expect(agy.proof).toMatchObject({ report: "absent" });
-    expect(agy.proof.matches(lane(), "gemini-3.8-flash-medium")).toBe(false);
+    expect(agy.proof.matches(lane(), "gemini-4-neon-medium")).toBe(false);
   });
 
   it("reads an exit-0 denial as a failure, with or without a preamble", () => {

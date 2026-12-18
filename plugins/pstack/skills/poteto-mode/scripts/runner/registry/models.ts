@@ -207,6 +207,7 @@ export const ROLE_DEFAULTS = [
 ] as const satisfies readonly RoleDefault<FamilyName>[];
 
 export const REFUSED_ROUTES = [
+  { provider: "agy", modelPrefix: "gemini-3.8-flash", reason: "Antigravity CLI no longer lists gemini-3.8-flash in agy models (checked 1.5.27 through 1.6.0); use agy:gemini-4-neon" },
   { provider: "cursor", modelPrefix: "gemini-", reason: "Gemini runs on the operator's Google plan through Antigravity, never Cursor's metered pool; use agy:gemini-4-neon" },
 ] as const satisfies readonly RefusedRoute[];
 
