@@ -3,7 +3,7 @@
 Open Pstack lands on green: Mergify merges a ready PR to main once verify and exact-head live-gate pass and no review thread is unresolved, and a workflow resolves Unfret's own threads. A PR that touches `.github/` or the Mergify config also waits for Unfret, and workflow changes require operator queueing.
 This port applies the Cursor → Claude Code substitutions in skill bodies. Earlier drafts left them flagged; this revision resolves them. A later pass added a Codex build that shares the same skills; see [Codex port](#codex-port) below.
 
-## Unreleased
+## 1.16.1-local.3 isolates Grok hooks, registers Gemini 4 Neon, and updates the verifier
 
 - Antigravity no longer lists `gemini-3.8-flash`. The runner keeps the released pair registered and refuses it and its effort variants before launch with exit 64, no receipt, and a message pointing to `agy:gemini-4-neon`.
 
