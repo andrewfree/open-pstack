@@ -191,10 +191,13 @@ function isVisitedClaudeRoot(projectClaude: string, visitedClaudeRoots: Readonly
 function projectPluginNames(
   resolvedCwd: string,
   visitedClaudeRoots: ReadonlySet<string>,
+  resolvedStopRoot: string | null,
   stopRoots: readonly string[],
   names: Set<string>
 ): void {
   const stopRootSet = new Set(stopRoots);
+  const confinedRoot = resolvedStopRoot ?? undefined;
+  const realStopRoot = resolvedStopRoot === null ? null : realPath(resolvedStopRoot);
   const visitedDirs = new Set<string>();
   const queued = new Set<string>([resolvedCwd]);
   const queue = [resolvedCwd];
@@ -216,16 +219,25 @@ function projectPluginNames(
       const projectClaude = resolve(current, ".claude");
       if (!isVisitedClaudeRoot(projectClaude, visitedClaudeRoots)) {
         for (const settings of ["settings.json", "settings.local.json"]) {
-          enabledPluginNames(readJson(join(projectClaude, settings)), names);
+          const rawPath = join(projectClaude, settings);
+          const settingsPath = resolvedStopRoot === null
+            ? rawPath
+            : realStopRoot === null
+              ? null
+              : containedPath(realStopRoot, rawPath);
+          if (settingsPath !== null) enabledPluginNames(readJson(settingsPath), names);
         }
-        directoryPluginNames(join(projectClaude, "plugins"), PROJECT_PLUGIN_MANIFESTS, [], names);
+        directoryPluginNames(join(projectClaude, "plugins"), PROJECT_PLUGIN_MANIFESTS, [], names, confinedRoot);
       }
-      directoryPluginNames(join(current, ".grok/plugins"), PROJECT_PLUGIN_MANIFESTS, [], names);
+      directoryPluginNames(join(current, ".grok/plugins"), PROJECT_PLUGIN_MANIFESTS, [], names, confinedRoot);
     }
-    if (stopRootSet.has(current) || (realCurrent !== null && stopRootSet.has(realCurrent))) continue;
-    if (realCurrent !== null && !canonicalEscaped && realCurrent !== current) enqueue(realCurrent);
-    const parent = dirname(current);
-    if (parent !== current && inStopRoots(parent, stopRoots)) enqueue(parent);
+    if (realCurrent !== null && !canonicalEscaped && realCurrent !== current && !stopRootSet.has(realCurrent)) {
+      enqueue(realCurrent);
+    }
+    if (!stopRootSet.has(current)) {
+      const parent = dirname(current);
+      if (parent !== current && inStopRoots(parent, stopRoots)) enqueue(parent);
+    }
   }
 }
 
@@ -262,7 +274,7 @@ export function discoverDisabledPlugins(
       ? []
       : [resolvedStopRoot, realPath(resolvedStopRoot)].filter((root): root is string => root !== null)
   ));
-  projectPluginNames(resolvedCwd, visitedClaudeRoots, stopRoots, names);
+  projectPluginNames(resolvedCwd, visitedClaudeRoots, resolvedStopRoot, stopRoots, names);
   return Array.from(names).sort();
 }
 

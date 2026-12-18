@@ -384,6 +384,60 @@ describe("grok plugin discovery", () => {
     manifest(join(boundary, "links/.grok/plugins/lexical"), "lexical");
     expect(discoverDisabledPlugins(escapeLink, env(), null, boundary)).toEqual(["at-boundary", "lexical"]);
     expect(discoverDisabledPlugins(siblingWork, env(), null, boundary)).toEqual([]);
+
+    const backToBoundary = join(boundary, "links/back");
+    symlinkSync(boundary, backToBoundary);
+    expect(discoverDisabledPlugins(backToBoundary, env(), null, boundary)).toEqual(["at-boundary", "lexical"]);
+
+    const toRoot = join(boundary, "links/to-root");
+    symlinkSync("/", toRoot);
+    expect(discoverDisabledPlugins(toRoot, env(), null, "/")).toEqual(discoverDisabledPlugins(toRoot, env(), null, null));
+    expect(discoverDisabledPlugins(toRoot, env(), null, "/")).toContain("lexical");
+
+    const extClaudeDir = join(outer, "ext-claude-dir");
+    const extGrokPlugins = join(outer, "ext-grok-plugins");
+    const extPluginDir = join(outer, "ext-plugin-dir");
+    const extManifestFile = join(outer, "ext-manifest.json");
+    writeJson(join(extClaudeDir, "settings.json"), { enabledPlugins: { "ext-claude-settings@market": true } });
+    manifest(join(extClaudeDir, "plugins/p"), "ext-claude-plugin");
+    manifest(join(extGrokPlugins, "p"), "ext-grok-dir");
+    manifest(extPluginDir, "ext-plugin");
+    writeJson(extManifestFile, { name: "ext-manifest-name" });
+
+    const extRepo = join(boundary, "ext-dirs");
+    mkdirSync(join(extRepo, ".grok"), { recursive: true });
+    symlinkSync(extClaudeDir, join(extRepo, ".claude"));
+    symlinkSync(extGrokPlugins, join(extRepo, ".grok/plugins"));
+    expect(discoverDisabledPlugins(extRepo, env(), null, boundary)).toEqual(["at-boundary"]);
+    expect(renderGrokSidecarConfig(lane({ cwd: extRepo }), env(), boundary))
+      .toContain('disabled = ["at-boundary"]\n');
+    expect(discoverDisabledPlugins(extRepo, env(), null, outer)).toEqual([
+      "above-claude",
+      "above-grok",
+      "above-settings",
+      "at-boundary",
+      "ext-claude-plugin",
+      "ext-claude-settings",
+      "ext-grok-dir",
+    ]);
+
+    const entryRepo = join(boundary, "ext-entries");
+    mkdirSync(join(entryRepo, ".claude"), { recursive: true });
+    mkdirSync(join(entryRepo, ".grok/plugins/ext-manifest-plugin/.grok-plugin"), { recursive: true });
+    symlinkSync(extManifestFile, join(entryRepo, ".grok/plugins/ext-manifest-plugin/.grok-plugin/plugin.json"));
+    symlinkSync(extPluginDir, join(entryRepo, ".grok/plugins/ext-plugin"));
+    writeJson(join(outer, "ext-settings.json"), { enabledPlugins: { "ext-settings-file@market": true } });
+    symlinkSync(join(outer, "ext-settings.json"), join(entryRepo, ".claude/settings.json"));
+    expect(discoverDisabledPlugins(entryRepo, env(), null, boundary)).toEqual(["at-boundary"]);
+    expect(discoverDisabledPlugins(entryRepo, env(), null, outer)).toEqual([
+      "above-claude",
+      "above-grok",
+      "above-settings",
+      "at-boundary",
+      "ext-manifest-name",
+      "ext-plugin",
+      "ext-settings-file",
+    ]);
   });
 
   it("walks both lexical and canonical cwd ancestor chains for symlinked directories and tolerates broken symlinks", () => {
