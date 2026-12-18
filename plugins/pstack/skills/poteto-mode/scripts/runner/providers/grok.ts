@@ -166,7 +166,8 @@ function claudeRootPluginNames(root: string, resolvedCwd: string, names: Set<str
       for (const entry of Array.isArray(value) ? value : [value]) {
         const installPath = nonBlank(object(entry)?.installPath);
         if (installPath !== null) {
-          addPluginNames(names, [manifestName(join(resolve(resolvedCwd, installPath), CLAUDE_PLUGIN_MANIFEST))]);
+          const resolvedInstall = resolve(resolvedCwd, installPath);
+          addPluginNames(names, [manifestName(join(realPath(resolvedInstall) ?? resolvedInstall, CLAUDE_PLUGIN_MANIFEST))]);
         }
       }
     }
@@ -219,7 +220,8 @@ function projectPluginNames(
     if (!canonicalEscaped && !visitedDirs.has(dirKey)) {
       visitedDirs.add(dirKey);
       const projectClaude = resolve(dirKey, ".claude");
-      if (!isVisitedClaudeRoot(projectClaude, visitedClaudeRoots)) {
+      const visitedUserRoot = isVisitedClaudeRoot(projectClaude, visitedClaudeRoots);
+      if (!visitedUserRoot) {
         for (const settings of ["settings.json", "settings.local.json"]) {
           const rawPath = join(projectClaude, settings);
           const settingsPath = resolvedStopRoot === null
@@ -229,8 +231,14 @@ function projectPluginNames(
               : containedPath(realStopRoot, rawPath);
           if (settingsPath !== null) enabledPluginNames(readJson(settingsPath), names);
         }
-        directoryPluginNames(join(projectClaude, "plugins"), PROJECT_PLUGIN_MANIFESTS, [], names, confinedRoot);
       }
+      directoryPluginNames(
+        join(projectClaude, "plugins"),
+        PROJECT_PLUGIN_MANIFESTS,
+        visitedUserRoot ? USER_PLUGIN_DIRECTORY_EXCLUSIONS : [],
+        names,
+        confinedRoot
+      );
       directoryPluginNames(join(dirKey, ".grok/plugins"), PROJECT_PLUGIN_MANIFESTS, [], names, confinedRoot);
     }
     if (realCurrent !== null && canonicalInBounds && realCurrent !== current && !stopRootSet.has(realCurrent)) {

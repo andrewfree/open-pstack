@@ -502,9 +502,15 @@ describe("grok plugin discovery", () => {
       "shared-ancestor",
     ]);
 
-    let longDir = join(boundary, "long");
-    while (join(longDir, "w").length < 980) longDir = join(longDir, "segment-component-0123456789");
-    mkdirSync(longDir, { recursive: true });
+    const makePaddedDir = (rootDir: string, prefix: string): string => {
+      let dir = join(realpathSync(rootDir), prefix);
+      while (Buffer.byteLength(`${dir}/`) + 101 < 980) dir = join(dir, "a".repeat(100));
+      dir = join(dir, "p".repeat(Math.max(1, 985 - Buffer.byteLength(`${dir}/`))));
+      mkdirSync(dir, { recursive: true });
+      return dir;
+    };
+
+    const longDir = makePaddedDir(boundary, "long");
     const longSymlink = join(longDir, "w");
     symlinkSync(physicalTarget, longSymlink);
     expect(discoverDisabledPlugins(longSymlink, env(), null, boundary)).toEqual([
@@ -537,14 +543,7 @@ describe("grok plugin discovery", () => {
       .toEqual(["real-home-plugin", "should-not-leak-via-project-walk"]);
 
     manifest(join(realHome, ".claude/plugins/legit"), "real-home-folder-plugin");
-    let longHomeParent = join(scratch, "lh");
-    let curLen = realpathSync(scratch).length + "/lh".length;
-    while (curLen + 101 < 980) {
-      longHomeParent = join(longHomeParent, "a".repeat(100));
-      curLen += 101;
-    }
-    longHomeParent = join(longHomeParent, "p".repeat(Math.max(1, 985 - curLen)));
-    mkdirSync(longHomeParent, { recursive: true });
+    const longHomeParent = makePaddedDir(scratch, "lh");
     const longHome = join(longHomeParent, "h");
     const longConfigDir = join(longHomeParent, "c");
     symlinkSync(realHome, longHome);
@@ -559,6 +558,21 @@ describe("grok plugin discovery", () => {
     )).toEqual(["real-home-folder-plugin", "real-home-plugin"]);
     expect(renderGrokSidecarConfig(lane({ cwd: join(realHome, "sub") }), { HOME: longHome, PATH: "/bin" }, scratch))
       .toContain('disabled = ["real-home-folder-plugin", "real-home-plugin"]\n');
+
+    const sharedProject = join(scratch, "shared-claude-project");
+    const sharedConfig = join(scratch, "shared-claude-config");
+    mkdirSync(sharedProject, { recursive: true });
+    symlinkSync(sharedConfig, join(sharedProject, ".claude"));
+    manifest(join(sharedConfig, "plugins/grok-pkg"), "grok-declared", ".grok-plugin/plugin.json");
+    manifest(join(sharedConfig, "plugins/plain-pkg"), "plain-declared", "plugin.json");
+    manifest(join(sharedConfig, "plugins/cache"), "should-not-leak-cache");
+    expect(discoverDisabledPlugins(sharedProject, { HOME: join(scratch, "other-home"), CLAUDE_CONFIG_DIR: sharedConfig, PATH: "/bin" }, null, scratch))
+      .toEqual(["grok-declared", "plain-declared"]);
+    expect(renderGrokSidecarConfig(
+      lane({ cwd: sharedProject }),
+      { HOME: join(scratch, "other-home"), CLAUDE_CONFIG_DIR: sharedConfig, PATH: "/bin" },
+      scratch
+    )).toContain('disabled = ["grok-declared", "plain-declared"]\n');
   });
 
   it("falls back to the provided account home when HOME is unset, and resolves relative HOME and CLAUDE_CONFIG_DIR against cwd", () => {
