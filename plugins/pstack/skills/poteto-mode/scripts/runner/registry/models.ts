@@ -141,7 +141,7 @@ export const FAMILIES = [
     label: "Gemini 3.8 Flash (Antigravity)",
     provider: "agy",
     model: "gemini-3.8-flash",
-    // `agy models`, Antigravity CLI 1.3.6. Gemini 3.7 Flash is not listed. The bare slug runs gemini-3.8-flash-high.
+    // In Antigravity CLI 1.3.6, the bare slug ran gemini-3.8-flash-high.
     efforts: { low: "gemini-3.8-flash-low", medium: "gemini-3.8-flash-medium", high: "gemini-3.8-flash-high" },
     defaultEffort: "high",
     upstream: null,
@@ -207,6 +207,7 @@ export const ROLE_DEFAULTS = [
 ] as const satisfies readonly RoleDefault<FamilyName>[];
 
 export const REFUSED_ROUTES = [
+  { provider: "agy", modelPrefix: "gemini-3.8-flash", reason: "Antigravity CLI no longer lists gemini-3.8-flash in agy models (checked 1.5.27 through 1.6.0); use agy:gemini-4-neon" },
   { provider: "cursor", modelPrefix: "gemini-", reason: "Gemini runs on the operator's Google plan through Antigravity, never Cursor's metered pool; use agy:gemini-4-neon" },
 ] as const satisfies readonly RefusedRoute[];
 

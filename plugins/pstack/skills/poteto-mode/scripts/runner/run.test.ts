@@ -3025,7 +3025,7 @@ process.exit(1);`);
 
 
 describe("agy lanes", () => {
-  const MODELS = "gemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n";
+  const MODELS = readFileSync(join(import.meta.dir, "providers/fixtures/agy/models-logged-in-1.5.27.txt"), "utf8");
   const SIGN_IN = "Fetching available models...\nError: Please sign in to view available models. Launch the CLI without arguments to sign in.";
 
   function fakeAgy(turn: string, models = MODELS, signIn = false): void {
@@ -3067,7 +3067,7 @@ console.log(JSON.stringify({ event: "init", init: { model: at("--model") } }));
 result({ response: JSON.stringify(observed) + "\\n" });`;
 
   function agyOptions(suffix: string, overrides: Partial<LaneRequest> = {}): LaneRequest {
-    return { ...options("grok", suffix), provider: "agy", model: "gemini-3.8-flash", effort: "high", ...overrides };
+    return { ...options("grok", suffix), provider: "agy", model: "gemini-4-neon", effort: "high", ...overrides };
   }
 
   beforeEach(() => {
@@ -3077,19 +3077,36 @@ result({ response: JSON.stringify(observed) + "\\n" });`;
     delete process.env.GEMINI_API_KEY;
   });
 
-  for (const effort of ["low", "medium", "high"] as const) {
-    it(`runs agy:gemini-3.8-flash@${effort} with the envelope on stdin and the run-owned agent, on pinned argv`, async () => {
+  it("refuses an Antigravity Flash lane before invoking agy or writing a receipt", () => {
+    const started = join(scratch, "agy.started");
+    const executable = join(bin, "agy");
+    writeFileSync(executable, `#!/usr/bin/env bun
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(started)}, "started");
+`, { mode: 0o755 });
+    const input = agyOptions("agy-flash", { model: "gemini-3.8-flash" });
+    const result = Bun.spawnSync(runnerArgs(input), {
+      env: { ...process.env, PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin` },
+    });
+    expect(result.stderr.toString()).toStartWith("error: agy:gemini-3.8-flash is refused:");
+    expect(result.exitCode).toBe(64);
+    expect(existsSync(started)).toBe(false);
+    expect(existsSync(input.receiptPath)).toBe(false);
+  });
+
+  for (const effort of ["low", "medium", "high", "xhigh"] as const) {
+    it(`runs agy:gemini-4-neon@${effort} with the envelope on stdin and the run-owned agent, on pinned argv`, async () => {
       fakeAgy(OBSERVE);
       const input = agyOptions(`agy-${effort}`, { effort });
       writeFileSync(input.promptPath, "Read \"marker.txt\".\nReply with its contents.\n");
       const result = await runLane(laneOf(input));
       expect(result.exitCode).toBe(0);
       const saved = receipt(input.receiptPath);
-      const cliModel = `gemini-3.8-flash-${effort}`;
+      const cliModel = `gemini-4-neon-${effort}`;
       expect(saved).toMatchObject({
         status: "complete",
         provider: "agy",
-        model: "gemini-3.8-flash",
+        model: "gemini-4-neon",
         effort,
         mode: "read-only",
         reportedModel: null,
@@ -3117,7 +3134,7 @@ result({ response: JSON.stringify(observed) + "\\n" });`;
 
   for (const [name, signIn, models, status, exitCode] of [
     ["a sign-in failure", true, MODELS, "unauthenticated", 77],
-    ["an unlisted variant", false, "gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n", "unavailable-model", 69],
+    ["an unlisted variant", false, "gemini-4-neon-low\tGemini 4 Neon (Low)\n", "unavailable-model", 69],
   ] as const) {
     it(`classifies ${name} before any model call`, async () => {
       const started = join(scratch, "agy-model.started");
