@@ -438,6 +438,15 @@ describe("grok plugin discovery", () => {
       "ext-plugin",
       "ext-settings-file",
     ]);
+
+    const spaceBoundary = join(outer, " ");
+    const spaceRepo = join(spaceBoundary, "repo");
+    mkdirSync(join(spaceRepo, ".claude"), { recursive: true });
+    symlinkSync(join(outer, "ext-settings.json"), join(spaceRepo, ".claude/settings.local.json"));
+    manifest(join(spaceBoundary, ".grok/plugins/at-space"), "at-space");
+    expect(discoverDisabledPlugins(spaceRepo, env(), null, spaceBoundary)).toEqual(["at-space"]);
+    expect(renderGrokSidecarConfig(lane({ cwd: spaceRepo }), env(), spaceBoundary))
+      .toContain('disabled = ["at-space"]\n');
   });
 
   it("walks both lexical and canonical cwd ancestor chains for symlinked directories and tolerates broken symlinks", () => {
@@ -492,6 +501,23 @@ describe("grok plugin discovery", () => {
       "lexical-grok-plugin",
       "shared-ancestor",
     ]);
+
+    let longDir = join(boundary, "long");
+    while (join(longDir, "w").length < 980) longDir = join(longDir, "segment-component-0123456789");
+    mkdirSync(longDir, { recursive: true });
+    const longSymlink = join(longDir, "w");
+    symlinkSync(physicalTarget, longSymlink);
+    expect(discoverDisabledPlugins(longSymlink, env(), null, boundary)).toEqual([
+      "physical-claude-plugin",
+      "physical-grok-plugin",
+      "physical-settings",
+      "shared-ancestor",
+      "target-leaf",
+    ]);
+    expect(renderGrokSidecarConfig(lane({ cwd: longSymlink }), env(), boundary))
+      .toBe(renderGrokSidecarConfig(lane({ cwd: physicalTarget }), env(), boundary));
+    expect(grok.launch.sidecar!.config!.content(lane({ cwd: longSymlink })))
+      .toBe(grok.launch.sidecar!.config!.content(lane({ cwd: physicalTarget })));
 
     const realHome = join(scratch, "real-home");
     const linkHome = join(scratch, "link-home");

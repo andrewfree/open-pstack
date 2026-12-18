@@ -210,13 +210,15 @@ function projectPluginNames(
 
   while (queue.length > 0) {
     const current = queue.shift()!;
-    if (!inStopRoots(current, stopRoots)) continue;
     const realCurrent = realPath(current);
-    const canonicalEscaped = realCurrent !== null && !inStopRoots(realCurrent, stopRoots);
+    const lexicalInBounds = inStopRoots(current, stopRoots);
+    const canonicalInBounds = realCurrent !== null && inStopRoots(realCurrent, stopRoots);
+    if (!lexicalInBounds && !canonicalInBounds) continue;
+    const canonicalEscaped = realCurrent !== null && !canonicalInBounds;
     const dirKey = realCurrent ?? current;
     if (!canonicalEscaped && !visitedDirs.has(dirKey)) {
       visitedDirs.add(dirKey);
-      const projectClaude = resolve(current, ".claude");
+      const projectClaude = resolve(dirKey, ".claude");
       if (!isVisitedClaudeRoot(projectClaude, visitedClaudeRoots)) {
         for (const settings of ["settings.json", "settings.local.json"]) {
           const rawPath = join(projectClaude, settings);
@@ -229,12 +231,12 @@ function projectPluginNames(
         }
         directoryPluginNames(join(projectClaude, "plugins"), PROJECT_PLUGIN_MANIFESTS, [], names, confinedRoot);
       }
-      directoryPluginNames(join(current, ".grok/plugins"), PROJECT_PLUGIN_MANIFESTS, [], names, confinedRoot);
+      directoryPluginNames(join(dirKey, ".grok/plugins"), PROJECT_PLUGIN_MANIFESTS, [], names, confinedRoot);
     }
-    if (realCurrent !== null && !canonicalEscaped && realCurrent !== current && !stopRootSet.has(realCurrent)) {
+    if (realCurrent !== null && canonicalInBounds && realCurrent !== current && !stopRootSet.has(realCurrent)) {
       enqueue(realCurrent);
     }
-    if (!stopRootSet.has(current)) {
+    if (lexicalInBounds && !stopRootSet.has(current)) {
       const parent = dirname(current);
       if (parent !== current && inStopRoots(parent, stopRoots)) enqueue(parent);
     }
@@ -267,8 +269,7 @@ export function discoverDisabledPlugins(
     if (canonicalRoot !== null) visitedClaudeRoots.add(canonicalRoot);
     claudeRootPluginNames(root, resolvedCwd, names);
   }
-  const stopRoot = nonBlank(projectStopRoot)?.trim() ?? null;
-  const resolvedStopRoot = stopRoot === null ? null : resolve(resolvedCwd, stopRoot);
+  const resolvedStopRoot = projectStopRoot === null ? null : resolve(resolvedCwd, projectStopRoot);
   const stopRoots = Array.from(new Set(
     resolvedStopRoot === null
       ? []
