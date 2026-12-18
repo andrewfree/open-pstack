@@ -178,47 +178,93 @@ function claudeRootPluginNames(root: string, resolvedCwd: string, names: Set<str
   directoryPluginNames(join(root, "plugins"), [CLAUDE_PLUGIN_MANIFEST], USER_PLUGIN_DIRECTORY_EXCLUSIONS, names);
 }
 
-function projectPluginNames(resolvedCwd: string, visitedClaudeRoots: ReadonlySet<string>, names: Set<string>): void {
-  let current = resolvedCwd;
-  for (;;) {
-    const projectClaude = resolve(current, ".claude");
-    if (!visitedClaudeRoots.has(projectClaude)) {
-      for (const settings of ["settings.json", "settings.local.json"]) {
-        enabledPluginNames(readJson(join(projectClaude, settings)), names);
-      }
-      directoryPluginNames(join(projectClaude, "plugins"), PROJECT_PLUGIN_MANIFESTS, [], names);
+function isVisitedClaudeRoot(projectClaude: string, visitedClaudeRoots: ReadonlySet<string>): boolean {
+  if (visitedClaudeRoots.has(projectClaude)) return true;
+  const realProjectClaude = realPath(projectClaude);
+  return realProjectClaude !== null && visitedClaudeRoots.has(realProjectClaude);
+}
+
+function projectPluginNames(
+  resolvedCwd: string,
+  visitedClaudeRoots: ReadonlySet<string>,
+  stopRoots: ReadonlySet<string>,
+  names: Set<string>
+): void {
+  const visitedDirs = new Set<string>();
+  const queued = new Set<string>([resolvedCwd]);
+  const queue = [resolvedCwd];
+  const enqueue = (candidate: string): void => {
+    if (!queued.has(candidate)) {
+      queued.add(candidate);
+      queue.push(candidate);
     }
-    directoryPluginNames(join(current, ".grok/plugins"), PROJECT_PLUGIN_MANIFESTS, [], names);
+  };
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const realCurrent = realPath(current);
+    const dirKey = realCurrent ?? current;
+    if (!visitedDirs.has(dirKey)) {
+      visitedDirs.add(dirKey);
+      const projectClaude = resolve(current, ".claude");
+      if (!isVisitedClaudeRoot(projectClaude, visitedClaudeRoots)) {
+        for (const settings of ["settings.json", "settings.local.json"]) {
+          enabledPluginNames(readJson(join(projectClaude, settings)), names);
+        }
+        directoryPluginNames(join(projectClaude, "plugins"), PROJECT_PLUGIN_MANIFESTS, [], names);
+      }
+      directoryPluginNames(join(current, ".grok/plugins"), PROJECT_PLUGIN_MANIFESTS, [], names);
+    }
+    if (stopRoots.has(current) || (realCurrent !== null && stopRoots.has(realCurrent))) continue;
+    if (realCurrent !== null && realCurrent !== current) enqueue(realCurrent);
     const parent = dirname(current);
-    if (parent === current) break;
-    current = parent;
+    if (parent !== current) enqueue(parent);
   }
 }
 
 export function discoverDisabledPlugins(
   cwd: string,
   sourceEnv: NodeJS.ProcessEnv = process.env,
-  fallbackHome: string | null = homedir()
+  fallbackHome: string | null = homedir(),
+  projectStopRoot: string | null = null
 ): readonly string[] {
   const names = new Set<string>();
   const resolvedCwd = resolve(cwd);
   const home = nonBlank(sourceEnv.HOME)?.trim() ?? fallbackHome;
   const resolvedHome = home === null ? null : resolve(resolvedCwd, home);
   const configDir = nonBlank(sourceEnv.CLAUDE_CONFIG_DIR)?.trim() ?? null;
-  const claudeRoots = [
-    resolvedHome === null ? null : join(resolvedHome, ".claude"),
-    configDir === null ? null : resolve(resolvedCwd, configDir),
-  ]
-    .filter((root): root is string => root !== null)
-    .map((root) => resolve(root));
-  const visitedClaudeRoots = new Set(claudeRoots);
-  for (const root of visitedClaudeRoots) claudeRootPluginNames(root, resolvedCwd, names);
-  projectPluginNames(resolvedCwd, visitedClaudeRoots, names);
+  const configuredClaudeRoots = new Set(
+    [
+      resolvedHome === null ? null : join(resolvedHome, ".claude"),
+      configDir === null ? null : resolve(resolvedCwd, configDir),
+    ]
+      .filter((root): root is string => root !== null)
+      .map((root) => resolve(root))
+  );
+  const visitedClaudeRoots = new Set<string>();
+  for (const root of configuredClaudeRoots) {
+    visitedClaudeRoots.add(root);
+    const canonicalRoot = realPath(root);
+    if (canonicalRoot !== null) visitedClaudeRoots.add(canonicalRoot);
+    claudeRootPluginNames(root, resolvedCwd, names);
+  }
+  const stopRoot = nonBlank(projectStopRoot)?.trim() ?? null;
+  const resolvedStopRoot = stopRoot === null ? null : resolve(resolvedCwd, stopRoot);
+  const stopRoots = new Set<string>(
+    resolvedStopRoot === null
+      ? []
+      : [resolvedStopRoot, realPath(resolvedStopRoot)].filter((root): root is string => root !== null)
+  );
+  projectPluginNames(resolvedCwd, visitedClaudeRoots, stopRoots, names);
   return Array.from(names).sort();
 }
 
-export function renderGrokSidecarConfig(lane: Lane, sourceEnv: NodeJS.ProcessEnv = process.env): string {
-  const disabled = discoverDisabledPlugins(lane.cwd, sourceEnv);
+export function renderGrokSidecarConfig(
+  lane: Lane,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+  projectStopRoot: string | null = null
+): string {
+  const disabled = discoverDisabledPlugins(lane.cwd, sourceEnv, homedir(), projectStopRoot);
   return [
     "[features]",
     "telemetry = false",
