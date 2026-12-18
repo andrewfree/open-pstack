@@ -1,13 +1,43 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
 import { access } from "../registry/contract.ts";
 import type { LaneRequest } from "../registry/index.ts";
 import { adapterSuite, testLane } from "./adapter-suite.ts";
-import { grok } from "./grok.ts";
+import { discoverDisabledPlugins, grok, renderGrokSidecarConfig, resolveGrokAuthPath } from "./grok.ts";
+
+let scratch = "";
+let inherited: NodeJS.ProcessEnv = {};
+
+beforeEach(() => {
+  scratch = mkdtempSync(join(tmpdir(), "pstack-grok-test-"));
+  inherited = {
+    HOME: process.env.HOME,
+    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+    GROK_HOME: process.env.GROK_HOME,
+    GROK_AUTH_PATH: process.env.GROK_AUTH_PATH,
+  };
+  process.env.HOME = join(scratch, "user-home");
+  delete process.env.CLAUDE_CONFIG_DIR;
+  delete process.env.GROK_HOME;
+  delete process.env.GROK_AUTH_PATH;
+});
+
+afterEach(() => {
+  for (const name of ["HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "GROK_AUTH_PATH"]) {
+    if (inherited[name] === undefined) delete process.env[name];
+    else process.env[name] = inherited[name];
+  }
+  rmSync(scratch, { recursive: true, force: true });
+});
 
 adapterSuite(grok);
 
 const lane = (request: Partial<LaneRequest> = {}) =>
   testLane({ provider: "grok", model: "grok-4.6", ...request });
+const project = (): string => join(scratch, "project");
+const env = (overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ HOME: join(scratch, "user-home"), PATH: "/bin", ...overrides });
 const argv = (request: Partial<LaneRequest> = {}) => grok.launch.argv(lane(request), { sharedGitDir: null, gitProjectRoot: null, providerSidecar: null });
 const parse = (stdout: string) => grok.parse({ exitCode: 0, stdout, stderr: "", sidecar: null }, lane());
 
@@ -61,15 +91,19 @@ describe("grok launch", () => {
     for (const mode of ["read-only", "isolated-write"] as const) {
       const args = argv({ mode });
       expect(args[args.indexOf("--deny") + 1]).toBe("MCPTool(*)");
-      expect(grok.environment(access(mode), null)).toMatchObject({
+      expect(grok.environment(access(mode), "/tmp/receipt.json.provider")).toMatchObject({
         kind: "allowlist",
         set: {
+          GROK_HOME: "/tmp/receipt.json.provider",
           GROK_CLAUDE_MCPS_ENABLED: "false",
           GROK_CURSOR_MCPS_ENABLED: "false",
           GROK_CODEX_MCPS_ENABLED: "false",
           GROK_CLAUDE_HOOKS_ENABLED: "false",
           GROK_CURSOR_HOOKS_ENABLED: "false",
           GROK_CODEX_HOOKS_ENABLED: "false",
+          GROK_TELEMETRY_ENABLED: "false",
+          GROK_TELEMETRY_TRACE_UPLOAD: "false",
+          GROK_TELEMETRY_MIXPANEL_ENABLED: "false",
         },
       });
     }
@@ -153,5 +187,283 @@ describe("grok parse", () => {
     expect(parse("not-json")).toEqual({ kind: "malformed", message: "grok emitted a non-JSON event" });
     expect(parse('{"type":"assistant"}'))
       .toEqual({ kind: "malformed", message: "grok result did not contain a terminal event" });
+  });
+});
+
+describe("grok plugin discovery", () => {
+  const claudeHome = (): string => join(scratch, "user-home/.claude");
+
+  function writeJson(path: string, value: unknown): void {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(value));
+  }
+
+  function manifest(path: string, name: unknown, file = ".claude-plugin/plugin.json"): void {
+    writeJson(join(path, file), name === undefined ? {} : { name });
+  }
+
+  it("collects installed plugin keys and the names their installPath manifests declare", () => {
+    manifest(join(scratch, "installed/papercuts"), "papercuts");
+    manifest(join(scratch, "installed/pstack"), "pstack-renamed");
+    manifest(join(scratch, "installed/nameless"), undefined);
+    writeJson(join(claudeHome(), "plugins/installed_plugins.json"), {
+      version: 3,
+      plugins: {
+        "papercuts@papercuts": [{ scope: "user", installPath: join(scratch, "installed/papercuts") }],
+        "pstack@open-pstack": { scope: "user", installPath: join(scratch, "installed/pstack") },
+        "nameless@market": [{ installPath: join(scratch, "installed/nameless") }],
+        "missing@market": [{ installPath: join(scratch, "installed/absent") }, { scope: "user" }],
+        "bare-key": [{ scope: "user" }],
+        "@scoped/plugin": [{ scope: "user" }],
+      },
+    });
+    expect(discoverDisabledPlugins(project(), env()))
+      .toEqual(["@scoped/plugin", "bare-key", "missing", "nameless", "papercuts", "pstack", "pstack-renamed"]);
+  });
+
+  it("reads a top-level installed_plugins record when it has no plugins key", () => {
+    writeJson(join(claudeHome(), "plugins/installed_plugins.json"), {
+      "papercuts@papercuts": [{ installPath: join(scratch, "installed/papercuts") }],
+      "bare": [],
+    });
+    expect(discoverDisabledPlugins(project(), env())).toEqual(["bare", "papercuts"]);
+  });
+
+  it("collects every plugin a known marketplace indexes, sources or holds, and refuses a source that escapes it", () => {
+    const official = join(scratch, "marketplaces/official");
+    const nested = join(scratch, "marketplaces/nested");
+    manifest(join(official, "plugins/sourced"), "sourced-renamed");
+    manifest(join(official, "plugins/loose"), "loose");
+    manifest(official, "root-plugin");
+    manifest(join(nested, "plugins/from-dict"), "from-dict");
+    manifest(join(scratch, "outside"), "escaped");
+    writeJson(join(official, ".claude-plugin/marketplace.json"), {
+      name: "official",
+      plugins: [
+        { name: "indexed-only" },
+        { name: "sourced", source: "./plugins/sourced" },
+        { name: "escaping", source: "../../outside" },
+        { name: "" },
+        { name: 7 },
+        { source: "./plugins/sourced" },
+      ],
+    });
+    writeJson(join(nested, ".claude-plugin/marketplace.json"), { plugins: { "from-dict": { source: "./plugins/from-dict" } } });
+    writeJson(join(claudeHome(), "plugins/known_marketplaces.json"), {
+      official: { source: { source: "github", repo: "owner/repo" }, installLocation: official },
+      nested: { installLocation: nested },
+      broken: { installLocation: join(scratch, "marketplaces/missing") },
+      locationless: { source: "./somewhere" },
+    });
+    const found = discoverDisabledPlugins(project(), env());
+    expect(found).toEqual(["escaping", "from-dict", "indexed-only", "loose", "root-plugin", "sourced", "sourced-renamed"]);
+    expect(found).not.toContain("escaped");
+  });
+
+  it("rejects marketplace directory and manifest symlinks that escape the marketplace root, and skips broken symlinks", () => {
+    const official = join(scratch, "marketplaces/symlink-test");
+    const outsideDir = join(scratch, "outside-plugin-dir");
+    const outsideFile = join(scratch, "outside-plugin.json");
+    manifest(outsideDir, "escaped-dir");
+    writeFileSync(outsideFile, JSON.stringify({ name: "escaped-manifest" }));
+    mkdirSync(join(official, "plugins/real-plugin/.claude-plugin"), { recursive: true });
+    writeFileSync(join(official, "plugins/real-plugin/.claude-plugin/plugin.json"), JSON.stringify({ name: "real-plugin" }));
+    mkdirSync(join(official, "plugins/symlink-manifest/.claude-plugin"), { recursive: true });
+    symlinkSync(outsideFile, join(official, "plugins/symlink-manifest/.claude-plugin/plugin.json"));
+    symlinkSync(outsideDir, join(official, "plugins/symlink-dir"));
+    symlinkSync(join(scratch, "does-not-exist"), join(official, "plugins/broken-dir"));
+    symlinkSync(outsideDir, join(official, "sourced-symlink-dir"));
+    mkdirSync(join(official, "sourced-symlink-file/.claude-plugin"), { recursive: true });
+    symlinkSync(outsideFile, join(official, "sourced-symlink-file/.claude-plugin/plugin.json"));
+    writeJson(join(official, ".claude-plugin/marketplace.json"), {
+      plugins: [
+        { name: "listed-dir", source: "./sourced-symlink-dir" },
+        { name: "listed-file", source: "./sourced-symlink-file" },
+      ],
+    });
+    writeJson(join(claudeHome(), "plugins/known_marketplaces.json"), {
+      official: { installLocation: official },
+    });
+    const found = discoverDisabledPlugins(project(), env());
+    expect(found).toEqual(["listed-dir", "listed-file", "real-plugin"]);
+    expect(found).not.toContain("escaped-dir");
+    expect(found).not.toContain("escaped-manifest");
+    expect(found).not.toContain("broken-dir");
+  });
+
+  it("collects enabledPlugins keys from the user settings files, before the @", () => {
+    writeJson(join(claudeHome(), "settings.json"), {
+      enabledPlugins: { "papercuts@papercuts": true, "pstack@open-pstack": true, "": true, "   ": true, "  @market": true },
+    });
+    writeJson(join(claudeHome(), "settings.local.json"), { enabledPlugins: { bare: true, "@scoped/plugin": true } });
+    expect(discoverDisabledPlugins(project(), env())).toEqual(["@scoped/plugin", "bare", "papercuts", "pstack"]);
+  });
+
+  it("collects plugin folders directly under the Claude plugins directory except cache and marketplaces", () => {
+    const plugins = join(claudeHome(), "plugins");
+    manifest(join(plugins, "named"), "folder-name");
+    manifest(join(plugins, "nameless"), undefined);
+    writeJson(join(plugins, "hooks-only/hooks/hooks.json"), { hooks: { Stop: [] } });
+    manifest(join(plugins, "cache"), "cached");
+    manifest(join(plugins, "cache/nested"), "nested-cache");
+    manifest(join(plugins, "marketplaces"), "listed");
+    mkdirSync(join(plugins, "empty"));
+    writeFileSync(join(plugins, "notes.txt"), "not a plugin");
+    expect(discoverDisabledPlugins(project(), env())).toEqual(["folder-name", "hooks-only", "nameless"]);
+  });
+
+  it("also reads CLAUDE_CONFIG_DIR as a Claude root, trimmed, and scans a root that equals HOME's once", () => {
+    writeJson(join(claudeHome(), "settings.json"), { enabledPlugins: { "from-home": true } });
+    const redirected = join(scratch, "redirected");
+    writeJson(join(redirected, "settings.json"), { enabledPlugins: { "from-config-dir@market": true } });
+    writeJson(join(redirected, "plugins/installed_plugins.json"), { plugins: { "installed@market": [] } });
+    expect(discoverDisabledPlugins(project(), env({ CLAUDE_CONFIG_DIR: `  ${redirected}  ` })))
+      .toEqual(["from-config-dir", "from-home", "installed"]);
+    expect(discoverDisabledPlugins(project(), env({ CLAUDE_CONFIG_DIR: join(scratch, "user-home/.claude/") })))
+      .toEqual(["from-home"]);
+    expect(discoverDisabledPlugins(project(), env({ CLAUDE_CONFIG_DIR: "   " }))).toEqual(["from-home"]);
+  });
+
+  it("collects the project's Claude settings and the plugin folders under its .claude/plugins and .grok/plugins, walking ancestor directories", () => {
+    const repo = project();
+    const nested = join(repo, "sub/deep");
+    mkdirSync(nested, { recursive: true });
+    writeJson(join(repo, ".claude/settings.json"), { enabledPlugins: { "root-setting@market": true } });
+    manifest(join(repo, ".claude/plugins/root-claude"), "root-claude-plugin");
+    manifest(join(repo, ".grok/plugins/root-grok"), "root-grok-plugin", ".grok-plugin/plugin.json");
+    writeJson(join(nested, ".claude/settings.json"), { enabledPlugins: { "project@market": true } });
+    writeJson(join(nested, ".claude/settings.local.json"), { enabledPlugins: { "project-local": true } });
+    manifest(join(nested, ".claude/plugins/claude-folder"), "claude-folder-name");
+    manifest(join(nested, ".claude/plugins/grok-folder"), "grok-folder-name", ".grok-plugin/plugin.json");
+    manifest(join(nested, ".grok/plugins/plain"), "plain-name", "plugin.json");
+    manifest(join(nested, ".grok/plugins/nameless"), undefined, ".grok-plugin/plugin.json");
+    writeJson(join(nested, ".grok/plugins/hooks-only/hooks/hooks.json"), { hooks: { Stop: [] } });
+    expect(discoverDisabledPlugins(nested, env())).toEqual([
+      "claude-folder-name",
+      "grok-folder-name",
+      "hooks-only",
+      "nameless",
+      "plain-name",
+      "project",
+      "project-local",
+      "root-claude-plugin",
+      "root-grok-plugin",
+      "root-setting",
+    ]);
+  });
+
+  it("falls back to the provided account home when HOME is unset, and resolves relative HOME and CLAUDE_CONFIG_DIR against cwd", () => {
+    const fallbackHome = join(scratch, "fallback-home");
+    writeJson(join(fallbackHome, ".claude/settings.json"), { enabledPlugins: { "from-fallback@market": true } });
+    expect(discoverDisabledPlugins(project(), { PATH: "/bin" }, fallbackHome)).toEqual(["from-fallback"]);
+    expect(discoverDisabledPlugins(project(), { PATH: "/bin" }, null)).toEqual([]);
+
+    const laneCwd = join(scratch, "lane-cwd");
+    mkdirSync(laneCwd, { recursive: true });
+    writeJson(join(laneCwd, ".rel-home/.claude/settings.json"), { enabledPlugins: { "from-rel-home": true } });
+    writeJson(join(laneCwd, ".rel-claude/settings.json"), { enabledPlugins: { "from-rel-cfg": true } });
+    expect(existsSync(join(process.cwd(), ".rel-home"))).toBe(false);
+    expect(existsSync(join(process.cwd(), ".rel-claude"))).toBe(false);
+    expect(discoverDisabledPlugins(laneCwd, { HOME: ".rel-home", CLAUDE_CONFIG_DIR: "  .rel-claude  " }, null))
+      .toEqual(["from-rel-cfg", "from-rel-home"]);
+  });
+
+  it("tolerates a missing home, missing files, malformed JSON, wrong shapes and unreadable paths", () => {
+    mkdirSync(claudeHome(), { recursive: true });
+    writeFileSync(join(claudeHome(), "settings.json"), "{not json");
+    writeJson(join(claudeHome(), "settings.local.json"), { enabledPlugins: [] });
+    mkdirSync(join(claudeHome(), "plugins/installed_plugins.json"), { recursive: true });
+    writeFileSync(join(claudeHome(), "plugins/known_marketplaces.json"), "{");
+    mkdirSync(join(claudeHome(), "plugins/broken/.claude-plugin"), { recursive: true });
+    writeFileSync(join(claudeHome(), "plugins/broken/.claude-plugin/plugin.json"), "{");
+    manifest(join(claudeHome(), "plugins/sound"), "sound");
+    expect(discoverDisabledPlugins(join(scratch, "missing-project"), env())).toEqual(["broken", "sound"]);
+    expect(discoverDisabledPlugins(project(), { PATH: "/bin" }, null)).toEqual([]);
+  });
+
+  it("renders sorted unique names as TOML strings, escaping quotes and backslashes", () => {
+    writeJson(join(claudeHome(), "settings.json"), {
+      enabledPlugins: { 'quoted"plugin@market': true, "back\\slash": true, "dup@one": true, "dup@two": true, plain: true },
+    });
+    manifest(join(project(), ".grok/plugins/dup"), "dup");
+    const expectedPrefix = "[features]\ntelemetry = false\n\n[telemetry]\ntrace_upload = false\nmixpanel_enabled = false\n\n[plugins]\n";
+    expect(renderGrokSidecarConfig(lane({ cwd: project() }), env()))
+      .toBe(`${expectedPrefix}disabled = ["back\\\\slash", "dup", "plain", "quoted\\"plugin"]\n`);
+    expect(renderGrokSidecarConfig(lane({ cwd: join(scratch, "missing") }), env({ HOME: join(scratch, "nobody") })))
+      .toBe(`${expectedPrefix}disabled = []\n`);
+  });
+});
+
+describe("grok sidecar home", () => {
+  function writeText(path: string, text: string): void {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+  }
+
+  it("declares the run-owned config.toml, GROK_HOME, and resolved GROK_AUTH_PATH in both modes", () => {
+    const sidecar = grok.launch.sidecar!;
+    expect(sidecar.output).toBeNull();
+    expect(sidecar.config!.name).toBe("config.toml");
+    expect(sidecar.config!.content(lane({ cwd: join(scratch, "missing") }))).toBe(
+      "[features]\ntelemetry = false\n\n[telemetry]\ntrace_upload = false\nmixpanel_enabled = false\n\n[plugins]\ndisabled = []\n"
+    );
+    const sourceHome = join(scratch, "source-grok");
+    writeText(join(sourceHome, "auth.json"), '{"sentinel":"login"}\n');
+    for (const mode of ["read-only", "isolated-write"] as const) {
+      expect(grok.environment(access(mode), "/tmp/receipt.json.provider", {
+        cwd: project(),
+        sourceEnv: env({ GROK_HOME: sourceHome }),
+      })).toMatchObject({
+        kind: "allowlist",
+        set: {
+          GROK_HOME: "/tmp/receipt.json.provider",
+          GROK_AUTH_PATH: join(sourceHome, "auth.json"),
+          GROK_CLAUDE_HOOKS_ENABLED: "false",
+          GROK_TELEMETRY_ENABLED: "false",
+          GROK_TELEMETRY_TRACE_UPLOAD: "false",
+          GROK_TELEMETRY_MIXPANEL_ENABLED: "false",
+        },
+      });
+    }
+    const inheritedPolicy = grok.environment(access("read-only"), null);
+    if (inheritedPolicy.kind !== "allowlist") throw new Error("expected an allowlist");
+    expect(inheritedPolicy.set).not.toHaveProperty("GROK_HOME");
+    expect(inheritedPolicy.set).not.toHaveProperty("GROK_AUTH_PATH");
+  });
+
+  it("resolves GROK_AUTH_PATH from GROK_HOME, HOME, or fallbackHome against cwd without touching source auth.json", () => {
+    const source = join(scratch, "source-grok");
+    const stored = '{"sentinel":"stored-login"}\n';
+    writeText(join(source, "auth.json"), stored);
+    expect(resolveGrokAuthPath(project(), env({ GROK_HOME: `  ${source}  ` }), null)).toBe(join(source, "auth.json"));
+
+    writeText(join(scratch, "user-home/.grok/auth.json"), "{}");
+    expect(resolveGrokAuthPath(project(), env({ GROK_HOME: "   " }), null))
+      .toBe(join(scratch, "user-home/.grok/auth.json"));
+
+    const explicitAuth = join(scratch, "explicit-auth.json");
+    expect(resolveGrokAuthPath(project(), env({ GROK_AUTH_PATH: ` ${explicitAuth} ` }), null)).toBe(explicitAuth);
+
+    const laneCwd = join(scratch, "lane-cwd");
+    const relGrokAuth = join(laneCwd, ".rel-grok/auth.json");
+    writeText(relGrokAuth, '{"sentinel":"lane-login"}\n');
+    expect(existsSync(join(process.cwd(), ".rel-grok"))).toBe(false);
+    const resolvedGrok = resolveGrokAuthPath(laneCwd, { GROK_HOME: ".rel-grok" }, null);
+    expect(resolvedGrok).toBe(relGrokAuth);
+    expect(isAbsolute(resolvedGrok!)).toBe(true);
+
+    const relHomeAuth = join(laneCwd, ".rel-home/.grok/auth.json");
+    writeText(relHomeAuth, '{"sentinel":"home-login"}\n');
+    expect(existsSync(join(process.cwd(), ".rel-home"))).toBe(false);
+    expect(resolveGrokAuthPath(laneCwd, { HOME: ".rel-home" }, null)).toBe(relHomeAuth);
+
+    const emptyHome = join(scratch, "empty-source-grok");
+    mkdirSync(emptyHome);
+    expect(resolveGrokAuthPath(project(), env({ GROK_HOME: emptyHome }), null)).toBeNull();
+
+    const fallbackHome = join(scratch, "fallback-home");
+    writeText(join(fallbackHome, ".grok/auth.json"), "{}");
+    expect(resolveGrokAuthPath(project(), { PATH: "/bin" }, fallbackHome)).toBe(join(fallbackHome, ".grok/auth.json"));
+    expect(resolveGrokAuthPath(project(), { PATH: "/bin" }, null)).toBeNull();
   });
 });

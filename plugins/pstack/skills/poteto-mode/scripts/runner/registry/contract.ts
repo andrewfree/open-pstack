@@ -152,7 +152,11 @@ export interface ProviderAdapter {
     readonly report: "required" | "absent";
     matches(lane: Lane, reported: string): boolean;
   };
-  environment(access: Access, sidecarDir: string | null): EnvPolicy;
+  environment(
+    access: Access,
+    sidecarDir: string | null,
+    context?: { readonly cwd: string; readonly sourceEnv: NodeJS.ProcessEnv }
+  ): EnvPolicy;
   readonly docs: {
     readonly name: string;
     readonly hostPrerequisites: readonly string[];
