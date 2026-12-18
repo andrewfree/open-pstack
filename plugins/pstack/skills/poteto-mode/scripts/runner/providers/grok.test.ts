@@ -523,7 +523,7 @@ describe("grok plugin discovery", () => {
     expect(renderGrokSidecarConfig(lane({ cwd: longSymlink }), env(), boundary))
       .toBe(renderGrokSidecarConfig(lane({ cwd: physicalTarget }), env(), boundary));
     expect(grok.launch.sidecar!.config!.content(lane({ cwd: longSymlink })))
-      .toBe(grok.launch.sidecar!.config!.content(lane({ cwd: physicalTarget })));
+      .toBe(grok.launch.sidecar!.config!.content(lane({ cwd: realpathSync(physicalTarget) })));
 
     const realHome = join(scratch, "real-home");
     const linkHome = join(scratch, "link-home");
