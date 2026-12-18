@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { access } from "../registry/contract.ts";
@@ -217,7 +217,7 @@ describe("grok plugin discovery", () => {
         "@scoped/plugin": [{ scope: "user" }],
       },
     });
-    expect(discoverDisabledPlugins(project(), env()))
+    expect(discoverDisabledPlugins(project(), env(), null, scratch))
       .toEqual(["@scoped/plugin", "bare-key", "missing", "nameless", "papercuts", "pstack", "pstack-renamed"]);
   });
 
@@ -226,7 +226,7 @@ describe("grok plugin discovery", () => {
       "papercuts@papercuts": [{ installPath: join(scratch, "installed/papercuts") }],
       "bare": [],
     });
-    expect(discoverDisabledPlugins(project(), env())).toEqual(["bare", "papercuts"]);
+    expect(discoverDisabledPlugins(project(), env(), null, scratch)).toEqual(["bare", "papercuts"]);
   });
 
   it("collects every plugin a known marketplace indexes, sources or holds, and refuses a source that escapes it", () => {
@@ -255,7 +255,7 @@ describe("grok plugin discovery", () => {
       broken: { installLocation: join(scratch, "marketplaces/missing") },
       locationless: { source: "./somewhere" },
     });
-    const found = discoverDisabledPlugins(project(), env());
+    const found = discoverDisabledPlugins(project(), env(), null, scratch);
     expect(found).toEqual(["escaping", "from-dict", "indexed-only", "loose", "root-plugin", "sourced", "sourced-renamed"]);
     expect(found).not.toContain("escaped");
   });
@@ -284,7 +284,7 @@ describe("grok plugin discovery", () => {
     writeJson(join(claudeHome(), "plugins/known_marketplaces.json"), {
       official: { installLocation: official },
     });
-    const found = discoverDisabledPlugins(project(), env());
+    const found = discoverDisabledPlugins(project(), env(), null, scratch);
     expect(found).toEqual(["listed-dir", "listed-file", "real-plugin"]);
     expect(found).not.toContain("escaped-dir");
     expect(found).not.toContain("escaped-manifest");
@@ -296,7 +296,7 @@ describe("grok plugin discovery", () => {
       enabledPlugins: { "papercuts@papercuts": true, "pstack@open-pstack": true, "": true, "   ": true, "  @market": true },
     });
     writeJson(join(claudeHome(), "settings.local.json"), { enabledPlugins: { bare: true, "@scoped/plugin": true } });
-    expect(discoverDisabledPlugins(project(), env())).toEqual(["@scoped/plugin", "bare", "papercuts", "pstack"]);
+    expect(discoverDisabledPlugins(project(), env(), null, scratch)).toEqual(["@scoped/plugin", "bare", "papercuts", "pstack"]);
   });
 
   it("collects plugin folders directly under the Claude plugins directory except cache and marketplaces", () => {
@@ -309,7 +309,7 @@ describe("grok plugin discovery", () => {
     manifest(join(plugins, "marketplaces"), "listed");
     mkdirSync(join(plugins, "empty"));
     writeFileSync(join(plugins, "notes.txt"), "not a plugin");
-    expect(discoverDisabledPlugins(project(), env())).toEqual(["folder-name", "hooks-only", "nameless"]);
+    expect(discoverDisabledPlugins(project(), env(), null, scratch)).toEqual(["folder-name", "hooks-only", "nameless"]);
   });
 
   it("also reads CLAUDE_CONFIG_DIR as a Claude root, trimmed, and scans a root that equals HOME's once", () => {
@@ -317,11 +317,11 @@ describe("grok plugin discovery", () => {
     const redirected = join(scratch, "redirected");
     writeJson(join(redirected, "settings.json"), { enabledPlugins: { "from-config-dir@market": true } });
     writeJson(join(redirected, "plugins/installed_plugins.json"), { plugins: { "installed@market": [] } });
-    expect(discoverDisabledPlugins(project(), env({ CLAUDE_CONFIG_DIR: `  ${redirected}  ` })))
+    expect(discoverDisabledPlugins(project(), env({ CLAUDE_CONFIG_DIR: `  ${redirected}  ` }), null, scratch))
       .toEqual(["from-config-dir", "from-home", "installed"]);
-    expect(discoverDisabledPlugins(project(), env({ CLAUDE_CONFIG_DIR: join(scratch, "user-home/.claude/") })))
+    expect(discoverDisabledPlugins(project(), env({ CLAUDE_CONFIG_DIR: join(scratch, "user-home/.claude/") }), null, scratch))
       .toEqual(["from-home"]);
-    expect(discoverDisabledPlugins(project(), env({ CLAUDE_CONFIG_DIR: "   " }))).toEqual(["from-home"]);
+    expect(discoverDisabledPlugins(project(), env({ CLAUDE_CONFIG_DIR: "   " }), null, scratch)).toEqual(["from-home"]);
   });
 
   it("collects the project's Claude settings and the plugin folders under its .claude/plugins and .grok/plugins, walking ancestor directories", () => {
@@ -338,7 +338,7 @@ describe("grok plugin discovery", () => {
     manifest(join(nested, ".grok/plugins/plain"), "plain-name", "plugin.json");
     manifest(join(nested, ".grok/plugins/nameless"), undefined, ".grok-plugin/plugin.json");
     writeJson(join(nested, ".grok/plugins/hooks-only/hooks/hooks.json"), { hooks: { Stop: [] } });
-    expect(discoverDisabledPlugins(nested, env())).toEqual([
+    expect(discoverDisabledPlugins(nested, env(), null, scratch)).toEqual([
       "claude-folder-name",
       "grok-folder-name",
       "hooks-only",
@@ -352,11 +352,234 @@ describe("grok plugin discovery", () => {
     ]);
   });
 
+  it("stops walking project ancestors at the provided projectStopRoot boundary", () => {
+    const outer = join(scratch, "outer");
+    const boundary = join(outer, "boundary");
+    const nested = join(boundary, "repo/sub");
+    mkdirSync(nested, { recursive: true });
+    writeJson(join(outer, ".claude/settings.json"), { enabledPlugins: { "above-settings@market": true } });
+    manifest(join(outer, ".claude/plugins/above-claude"), "above-claude");
+    manifest(join(outer, ".grok/plugins/above-grok"), "above-grok");
+    manifest(join(boundary, ".grok/plugins/at-boundary"), "at-boundary");
+    writeJson(join(nested, ".claude/settings.json"), { enabledPlugins: { "at-nested@market": true } });
+
+    expect(discoverDisabledPlugins(nested, env(), null, boundary)).toEqual(["at-boundary", "at-nested"]);
+    expect(discoverDisabledPlugins(nested, env(), null, outer)).toEqual([
+      "above-claude",
+      "above-grok",
+      "above-settings",
+      "at-boundary",
+      "at-nested",
+    ]);
+    expect(renderGrokSidecarConfig(lane({ cwd: nested }), env(), boundary))
+      .toContain('disabled = ["at-boundary", "at-nested"]\n');
+
+    const siblingWork = join(outer, "sibling/work");
+    const escapeLink = join(boundary, "links/escape");
+    mkdirSync(siblingWork, { recursive: true });
+    mkdirSync(join(boundary, "links"), { recursive: true });
+    symlinkSync(siblingWork, escapeLink);
+    manifest(join(outer, "sibling/.grok/plugins/outside"), "outside");
+    manifest(join(siblingWork, ".grok/plugins/outside-target"), "outside-target");
+    manifest(join(boundary, "links/.grok/plugins/lexical"), "lexical");
+    expect(discoverDisabledPlugins(escapeLink, env(), null, boundary)).toEqual(["at-boundary", "lexical"]);
+    expect(discoverDisabledPlugins(siblingWork, env(), null, boundary)).toEqual([]);
+
+    const backToBoundary = join(boundary, "links/back");
+    symlinkSync(boundary, backToBoundary);
+    expect(discoverDisabledPlugins(backToBoundary, env(), null, boundary)).toEqual(["at-boundary", "lexical"]);
+
+    const toRoot = join(boundary, "links/to-root");
+    symlinkSync("/", toRoot);
+    expect(discoverDisabledPlugins(toRoot, env(), null, "/")).toEqual(discoverDisabledPlugins(toRoot, env(), null, null));
+    expect(discoverDisabledPlugins(toRoot, env(), null, "/")).toContain("lexical");
+
+    const extClaudeDir = join(outer, "ext-claude-dir");
+    const extGrokPlugins = join(outer, "ext-grok-plugins");
+    const extPluginDir = join(outer, "ext-plugin-dir");
+    const extManifestFile = join(outer, "ext-manifest.json");
+    writeJson(join(extClaudeDir, "settings.json"), { enabledPlugins: { "ext-claude-settings@market": true } });
+    manifest(join(extClaudeDir, "plugins/p"), "ext-claude-plugin");
+    manifest(join(extGrokPlugins, "p"), "ext-grok-dir");
+    manifest(extPluginDir, "ext-plugin");
+    writeJson(extManifestFile, { name: "ext-manifest-name" });
+
+    const extRepo = join(boundary, "ext-dirs");
+    mkdirSync(join(extRepo, ".grok"), { recursive: true });
+    symlinkSync(extClaudeDir, join(extRepo, ".claude"));
+    symlinkSync(extGrokPlugins, join(extRepo, ".grok/plugins"));
+    expect(discoverDisabledPlugins(extRepo, env(), null, boundary)).toEqual(["at-boundary"]);
+    expect(renderGrokSidecarConfig(lane({ cwd: extRepo }), env(), boundary))
+      .toContain('disabled = ["at-boundary"]\n');
+    expect(discoverDisabledPlugins(extRepo, env(), null, outer)).toEqual([
+      "above-claude",
+      "above-grok",
+      "above-settings",
+      "at-boundary",
+      "ext-claude-plugin",
+      "ext-claude-settings",
+      "ext-grok-dir",
+    ]);
+
+    const entryRepo = join(boundary, "ext-entries");
+    mkdirSync(join(entryRepo, ".claude"), { recursive: true });
+    mkdirSync(join(entryRepo, ".grok/plugins/ext-manifest-plugin/.grok-plugin"), { recursive: true });
+    symlinkSync(extManifestFile, join(entryRepo, ".grok/plugins/ext-manifest-plugin/.grok-plugin/plugin.json"));
+    symlinkSync(extPluginDir, join(entryRepo, ".grok/plugins/ext-plugin"));
+    writeJson(join(outer, "ext-settings.json"), { enabledPlugins: { "ext-settings-file@market": true } });
+    symlinkSync(join(outer, "ext-settings.json"), join(entryRepo, ".claude/settings.json"));
+    expect(discoverDisabledPlugins(entryRepo, env(), null, boundary)).toEqual(["at-boundary"]);
+    expect(discoverDisabledPlugins(entryRepo, env(), null, outer)).toEqual([
+      "above-claude",
+      "above-grok",
+      "above-settings",
+      "at-boundary",
+      "ext-manifest-name",
+      "ext-plugin",
+      "ext-settings-file",
+    ]);
+
+    const spaceBoundary = join(outer, " ");
+    const spaceRepo = join(spaceBoundary, "repo");
+    mkdirSync(join(spaceRepo, ".claude"), { recursive: true });
+    symlinkSync(join(outer, "ext-settings.json"), join(spaceRepo, ".claude/settings.local.json"));
+    manifest(join(spaceBoundary, ".grok/plugins/at-space"), "at-space");
+    expect(discoverDisabledPlugins(spaceRepo, env(), null, spaceBoundary)).toEqual(["at-space"]);
+    expect(renderGrokSidecarConfig(lane({ cwd: spaceRepo }), env(), spaceBoundary))
+      .toContain('disabled = ["at-space"]\n');
+  });
+
+  it("walks both lexical and canonical cwd ancestor chains for symlinked directories and tolerates broken symlinks", () => {
+    const boundary = join(scratch, "boundary");
+    const physicalParent = join(boundary, "physical");
+    const physicalTarget = join(physicalParent, "target");
+    const lexicalParent = join(boundary, "links");
+    const chainParent = join(boundary, "chain");
+    const symlinkCwd = join(lexicalParent, "work");
+    const chainLink = join(chainParent, "entry");
+    const brokenCwd = join(lexicalParent, "broken-work");
+    mkdirSync(physicalTarget, { recursive: true });
+    mkdirSync(lexicalParent, { recursive: true });
+    mkdirSync(chainParent, { recursive: true });
+    symlinkSync(physicalTarget, symlinkCwd);
+    symlinkSync(symlinkCwd, chainLink);
+    symlinkSync(join(scratch, "does-not-exist"), brokenCwd);
+
+    manifest(join(boundary, ".grok/plugins/shared"), "shared-ancestor");
+    writeJson(join(physicalParent, ".claude/settings.json"), { enabledPlugins: { "physical-settings@market": true } });
+    manifest(join(physicalParent, ".claude/plugins/phys-claude"), "physical-claude-plugin");
+    manifest(join(physicalParent, ".grok/plugins/phys-grok"), "physical-grok-plugin");
+    manifest(join(lexicalParent, ".grok/plugins/lex-grok"), "lexical-grok-plugin");
+    manifest(join(chainParent, ".grok/plugins/chain-grok"), "chain-grok-plugin");
+    manifest(join(physicalTarget, ".grok/plugins/target-leaf"), "target-leaf");
+
+    expect(discoverDisabledPlugins(symlinkCwd, env(), null, boundary)).toEqual([
+      "lexical-grok-plugin",
+      "physical-claude-plugin",
+      "physical-grok-plugin",
+      "physical-settings",
+      "shared-ancestor",
+      "target-leaf",
+    ]);
+    expect(discoverDisabledPlugins(join(symlinkCwd, "missing-child"), env(), null, boundary)).toEqual([
+      "lexical-grok-plugin",
+      "physical-claude-plugin",
+      "physical-grok-plugin",
+      "physical-settings",
+      "shared-ancestor",
+      "target-leaf",
+    ]);
+    expect(discoverDisabledPlugins(chainLink, env(), null, boundary)).toEqual([
+      "chain-grok-plugin",
+      "physical-claude-plugin",
+      "physical-grok-plugin",
+      "physical-settings",
+      "shared-ancestor",
+      "target-leaf",
+    ]);
+    expect(discoverDisabledPlugins(brokenCwd, env(), null, boundary)).toEqual([
+      "lexical-grok-plugin",
+      "shared-ancestor",
+    ]);
+
+    const makePaddedDir = (rootDir: string, prefix: string): string => {
+      let dir = join(realpathSync(rootDir), prefix);
+      while (Buffer.byteLength(`${dir}/`) + 101 < 980) dir = join(dir, "a".repeat(100));
+      dir = join(dir, "p".repeat(Math.max(1, 985 - Buffer.byteLength(`${dir}/`))));
+      mkdirSync(dir, { recursive: true });
+      return dir;
+    };
+
+    const longDir = makePaddedDir(boundary, "long");
+    const longSymlink = join(longDir, "w");
+    symlinkSync(physicalTarget, longSymlink);
+    expect(discoverDisabledPlugins(longSymlink, env(), null, boundary)).toEqual([
+      "physical-claude-plugin",
+      "physical-grok-plugin",
+      "physical-settings",
+      "shared-ancestor",
+      "target-leaf",
+    ]);
+    expect(renderGrokSidecarConfig(lane({ cwd: longSymlink }), env(), boundary))
+      .toBe(renderGrokSidecarConfig(lane({ cwd: physicalTarget }), env(), boundary));
+    expect(grok.launch.sidecar!.config!.content(lane({ cwd: longSymlink })))
+      .toBe(grok.launch.sidecar!.config!.content(lane({ cwd: realpathSync(physicalTarget) })));
+
+    const realHome = join(scratch, "real-home");
+    const linkHome = join(scratch, "link-home");
+    mkdirSync(join(realHome, "sub"), { recursive: true });
+    symlinkSync(realHome, linkHome);
+    writeJson(join(realHome, ".claude/settings.json"), { enabledPlugins: { "real-home-plugin": true } });
+    manifest(join(realHome, ".claude/plugins/cache"), "should-not-leak-via-project-walk");
+    expect(discoverDisabledPlugins(join(realHome, "sub"), { HOME: linkHome, PATH: "/bin" }, null, scratch))
+      .toEqual(["real-home-plugin"]);
+    expect(discoverDisabledPlugins(
+      join(realHome, "sub"),
+      { HOME: join(scratch, "other-home"), CLAUDE_CONFIG_DIR: join(linkHome, ".claude"), PATH: "/bin" },
+      null,
+      scratch
+    )).toEqual(["real-home-plugin"]);
+    expect(discoverDisabledPlugins(join(realHome, "sub"), { HOME: join(scratch, "unrelated-home"), PATH: "/bin" }, null, scratch))
+      .toEqual(["real-home-plugin", "should-not-leak-via-project-walk"]);
+
+    manifest(join(realHome, ".claude/plugins/legit"), "real-home-folder-plugin");
+    const longHomeParent = makePaddedDir(scratch, "lh");
+    const longHome = join(longHomeParent, "h");
+    const longConfigDir = join(longHomeParent, "c");
+    symlinkSync(realHome, longHome);
+    symlinkSync(join(realHome, ".claude"), longConfigDir);
+    expect(discoverDisabledPlugins(join(realHome, "sub"), { HOME: longHome, PATH: "/bin" }, null, scratch))
+      .toEqual(["real-home-folder-plugin", "real-home-plugin"]);
+    expect(discoverDisabledPlugins(
+      join(realHome, "sub"),
+      { HOME: join(scratch, "other-home"), CLAUDE_CONFIG_DIR: longConfigDir, PATH: "/bin" },
+      null,
+      scratch
+    )).toEqual(["real-home-folder-plugin", "real-home-plugin"]);
+    expect(renderGrokSidecarConfig(lane({ cwd: join(realHome, "sub") }), { HOME: longHome, PATH: "/bin" }, scratch))
+      .toContain('disabled = ["real-home-folder-plugin", "real-home-plugin"]\n');
+
+    const sharedProject = join(scratch, "shared-claude-project");
+    const sharedConfig = join(scratch, "shared-claude-config");
+    mkdirSync(sharedProject, { recursive: true });
+    symlinkSync(sharedConfig, join(sharedProject, ".claude"));
+    manifest(join(sharedConfig, "plugins/grok-pkg"), "grok-declared", ".grok-plugin/plugin.json");
+    manifest(join(sharedConfig, "plugins/plain-pkg"), "plain-declared", "plugin.json");
+    manifest(join(sharedConfig, "plugins/cache"), "should-not-leak-cache");
+    expect(discoverDisabledPlugins(sharedProject, { HOME: join(scratch, "other-home"), CLAUDE_CONFIG_DIR: sharedConfig, PATH: "/bin" }, null, scratch))
+      .toEqual(["grok-declared", "plain-declared"]);
+    expect(renderGrokSidecarConfig(
+      lane({ cwd: sharedProject }),
+      { HOME: join(scratch, "other-home"), CLAUDE_CONFIG_DIR: sharedConfig, PATH: "/bin" },
+      scratch
+    )).toContain('disabled = ["grok-declared", "plain-declared"]\n');
+  });
+
   it("falls back to the provided account home when HOME is unset, and resolves relative HOME and CLAUDE_CONFIG_DIR against cwd", () => {
     const fallbackHome = join(scratch, "fallback-home");
     writeJson(join(fallbackHome, ".claude/settings.json"), { enabledPlugins: { "from-fallback@market": true } });
-    expect(discoverDisabledPlugins(project(), { PATH: "/bin" }, fallbackHome)).toEqual(["from-fallback"]);
-    expect(discoverDisabledPlugins(project(), { PATH: "/bin" }, null)).toEqual([]);
+    expect(discoverDisabledPlugins(project(), { PATH: "/bin" }, fallbackHome, scratch)).toEqual(["from-fallback"]);
+    expect(discoverDisabledPlugins(project(), { PATH: "/bin" }, null, scratch)).toEqual([]);
 
     const laneCwd = join(scratch, "lane-cwd");
     mkdirSync(laneCwd, { recursive: true });
@@ -364,7 +587,7 @@ describe("grok plugin discovery", () => {
     writeJson(join(laneCwd, ".rel-claude/settings.json"), { enabledPlugins: { "from-rel-cfg": true } });
     expect(existsSync(join(process.cwd(), ".rel-home"))).toBe(false);
     expect(existsSync(join(process.cwd(), ".rel-claude"))).toBe(false);
-    expect(discoverDisabledPlugins(laneCwd, { HOME: ".rel-home", CLAUDE_CONFIG_DIR: "  .rel-claude  " }, null))
+    expect(discoverDisabledPlugins(laneCwd, { HOME: ".rel-home", CLAUDE_CONFIG_DIR: "  .rel-claude  " }, null, scratch))
       .toEqual(["from-rel-cfg", "from-rel-home"]);
   });
 
@@ -377,8 +600,8 @@ describe("grok plugin discovery", () => {
     mkdirSync(join(claudeHome(), "plugins/broken/.claude-plugin"), { recursive: true });
     writeFileSync(join(claudeHome(), "plugins/broken/.claude-plugin/plugin.json"), "{");
     manifest(join(claudeHome(), "plugins/sound"), "sound");
-    expect(discoverDisabledPlugins(join(scratch, "missing-project"), env())).toEqual(["broken", "sound"]);
-    expect(discoverDisabledPlugins(project(), { PATH: "/bin" }, null)).toEqual([]);
+    expect(discoverDisabledPlugins(join(scratch, "missing-project"), env(), null, scratch)).toEqual(["broken", "sound"]);
+    expect(discoverDisabledPlugins(project(), { PATH: "/bin" }, null, scratch)).toEqual([]);
   });
 
   it("renders sorted unique names as TOML strings, escaping quotes and backslashes", () => {
@@ -387,9 +610,9 @@ describe("grok plugin discovery", () => {
     });
     manifest(join(project(), ".grok/plugins/dup"), "dup");
     const expectedPrefix = "[features]\ntelemetry = false\n\n[telemetry]\ntrace_upload = false\nmixpanel_enabled = false\n\n[plugins]\n";
-    expect(renderGrokSidecarConfig(lane({ cwd: project() }), env()))
+    expect(renderGrokSidecarConfig(lane({ cwd: project() }), env(), scratch))
       .toBe(`${expectedPrefix}disabled = ["back\\\\slash", "dup", "plain", "quoted\\"plugin"]\n`);
-    expect(renderGrokSidecarConfig(lane({ cwd: join(scratch, "missing") }), env({ HOME: join(scratch, "nobody") })))
+    expect(renderGrokSidecarConfig(lane({ cwd: join(scratch, "missing") }), env({ HOME: join(scratch, "nobody") }), scratch))
       .toBe(`${expectedPrefix}disabled = []\n`);
   });
 });
@@ -404,9 +627,15 @@ describe("grok sidecar home", () => {
     const sidecar = grok.launch.sidecar!;
     expect(sidecar.output).toBeNull();
     expect(sidecar.config!.name).toBe("config.toml");
-    expect(sidecar.config!.content(lane({ cwd: join(scratch, "missing") }))).toBe(
+    expect(renderGrokSidecarConfig(lane({ cwd: join(scratch, "missing") }), env(), scratch)).toBe(
       "[features]\ntelemetry = false\n\n[telemetry]\ntrace_upload = false\nmixpanel_enabled = false\n\n[plugins]\ndisabled = []\n"
     );
+    mkdirSync(join(project(), ".grok/plugins/wired-plugin/.grok-plugin"), { recursive: true });
+    writeFileSync(join(project(), ".grok/plugins/wired-plugin/.grok-plugin/plugin.json"), JSON.stringify({ name: "wired-plugin" }));
+    const wiredLane = lane({ cwd: project() });
+    const wiredConfig = sidecar.config!.content(wiredLane);
+    expect(wiredConfig).toBe(renderGrokSidecarConfig(wiredLane));
+    expect(wiredConfig).toContain('"wired-plugin"');
     const sourceHome = join(scratch, "source-grok");
     writeText(join(sourceHome, "auth.json"), '{"sentinel":"login"}\n');
     for (const mode of ["read-only", "isolated-write"] as const) {
