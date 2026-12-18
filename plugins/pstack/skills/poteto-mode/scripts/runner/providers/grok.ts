@@ -73,7 +73,11 @@ function realPath(path: string): string | null {
 }
 
 function within(root: string, path: string): boolean {
-  return path === root || path.startsWith(`${root}${sep}`);
+  return path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
+}
+
+function inStopRoots(candidate: string, stopRoots: readonly string[]): boolean {
+  return stopRoots.length === 0 || stopRoots.some((root) => within(root, candidate));
 }
 
 function containedPath(realRoot: string | null, candidate: string): string | null {
@@ -187,9 +191,10 @@ function isVisitedClaudeRoot(projectClaude: string, visitedClaudeRoots: Readonly
 function projectPluginNames(
   resolvedCwd: string,
   visitedClaudeRoots: ReadonlySet<string>,
-  stopRoots: ReadonlySet<string>,
+  stopRoots: readonly string[],
   names: Set<string>
 ): void {
+  const stopRootSet = new Set(stopRoots);
   const visitedDirs = new Set<string>();
   const queued = new Set<string>([resolvedCwd]);
   const queue = [resolvedCwd];
@@ -202,9 +207,11 @@ function projectPluginNames(
 
   while (queue.length > 0) {
     const current = queue.shift()!;
+    if (!inStopRoots(current, stopRoots)) continue;
     const realCurrent = realPath(current);
+    const canonicalEscaped = realCurrent !== null && !inStopRoots(realCurrent, stopRoots);
     const dirKey = realCurrent ?? current;
-    if (!visitedDirs.has(dirKey)) {
+    if (!canonicalEscaped && !visitedDirs.has(dirKey)) {
       visitedDirs.add(dirKey);
       const projectClaude = resolve(current, ".claude");
       if (!isVisitedClaudeRoot(projectClaude, visitedClaudeRoots)) {
@@ -215,10 +222,10 @@ function projectPluginNames(
       }
       directoryPluginNames(join(current, ".grok/plugins"), PROJECT_PLUGIN_MANIFESTS, [], names);
     }
-    if (stopRoots.has(current) || (realCurrent !== null && stopRoots.has(realCurrent))) continue;
-    if (realCurrent !== null && realCurrent !== current) enqueue(realCurrent);
+    if (stopRootSet.has(current) || (realCurrent !== null && stopRootSet.has(realCurrent))) continue;
+    if (realCurrent !== null && !canonicalEscaped && realCurrent !== current) enqueue(realCurrent);
     const parent = dirname(current);
-    if (parent !== current) enqueue(parent);
+    if (parent !== current && inStopRoots(parent, stopRoots)) enqueue(parent);
   }
 }
 
@@ -250,11 +257,11 @@ export function discoverDisabledPlugins(
   }
   const stopRoot = nonBlank(projectStopRoot)?.trim() ?? null;
   const resolvedStopRoot = stopRoot === null ? null : resolve(resolvedCwd, stopRoot);
-  const stopRoots = new Set<string>(
+  const stopRoots = Array.from(new Set(
     resolvedStopRoot === null
       ? []
       : [resolvedStopRoot, realPath(resolvedStopRoot)].filter((root): root is string => root !== null)
-  );
+  ));
   projectPluginNames(resolvedCwd, visitedClaudeRoots, stopRoots, names);
   return Array.from(names).sort();
 }

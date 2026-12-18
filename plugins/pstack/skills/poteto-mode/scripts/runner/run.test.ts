@@ -21,7 +21,7 @@ import { main } from "./cli.ts";
 import { type LaneRequest, refusalOf, REGISTRY, resolveLane } from "./registry/index.ts";
 import { access, type Lane, type ProviderAdapter } from "./registry/contract.ts";
 import { devin } from "./providers/devin.ts";
-import { grok } from "./providers/grok.ts";
+import { grok, renderGrokSidecarConfig } from "./providers/grok.ts";
 import { opencode } from "./providers/opencode.ts";
 import { BASE_ALLOWLIST, BASE_PREFIXES } from "./providers/shared.ts";
 import type { ProviderId } from "./registry/family.ts";
@@ -828,6 +828,8 @@ console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,resul
     process.env.HOME = userHome;
     process.env.GROK_HOME = sourceHome;
     process.env.XAI_API_KEY = "xai-key";
+    const configSpy = spyOn(grok.launch.sidecar!.config!, "content")
+      .mockImplementation((targetLane) => renderGrokSidecarConfig(targetLane, process.env, scratch));
     const input = options("grok", "grok-sidecar-home");
     const providerDir = `${input.receiptPath}.provider`;
     const config = "[features]\ntelemetry = false\n\n[telemetry]\ntrace_upload = false\nmixpanel_enabled = false\n\n[plugins]\ndisabled = [\"papercuts\", \"thing\"]\n";
@@ -849,6 +851,7 @@ console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,resul
       expect(existsSync(sourceAuth)).toBe(true);
       expect(readFileSync(sourceAuth, "utf8")).toBe(storedLogin);
     } finally {
+      configSpy.mockRestore();
       restoreXaiKey(inheritedKey);
     }
   });
@@ -858,6 +861,8 @@ console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,resul
     fakeGrokReportingHome(captured);
     const inheritedKey = process.env.XAI_API_KEY;
     process.env.XAI_API_KEY = "xai-key";
+    const configSpy = spyOn(grok.launch.sidecar!.config!, "content")
+      .mockImplementation((targetLane) => renderGrokSidecarConfig(targetLane, process.env, scratch));
     const input = options("grok", "grok-sidecar-key");
     const providerDir = `${input.receiptPath}.provider`;
     try {
@@ -870,6 +875,7 @@ console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,resul
       expect(existsSync(join(providerDir, "auth.json"))).toBe(false);
       expect(existsSync(join(scratch, "grok-home", "auth.json"))).toBe(false);
     } finally {
+      configSpy.mockRestore();
       restoreXaiKey(inheritedKey);
     }
   });

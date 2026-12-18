@@ -373,6 +373,17 @@ describe("grok plugin discovery", () => {
     ]);
     expect(renderGrokSidecarConfig(lane({ cwd: nested }), env(), boundary))
       .toContain('disabled = ["at-boundary", "at-nested"]\n');
+
+    const siblingWork = join(outer, "sibling/work");
+    const escapeLink = join(boundary, "links/escape");
+    mkdirSync(siblingWork, { recursive: true });
+    mkdirSync(join(boundary, "links"), { recursive: true });
+    symlinkSync(siblingWork, escapeLink);
+    manifest(join(outer, "sibling/.grok/plugins/outside"), "outside");
+    manifest(join(siblingWork, ".grok/plugins/outside-target"), "outside-target");
+    manifest(join(boundary, "links/.grok/plugins/lexical"), "lexical");
+    expect(discoverDisabledPlugins(escapeLink, env(), null, boundary)).toEqual(["at-boundary", "lexical"]);
+    expect(discoverDisabledPlugins(siblingWork, env(), null, boundary)).toEqual([]);
   });
 
   it("walks both lexical and canonical cwd ancestor chains for symlinked directories and tolerates broken symlinks", () => {
@@ -433,9 +444,17 @@ describe("grok plugin discovery", () => {
     mkdirSync(join(realHome, "sub"), { recursive: true });
     symlinkSync(realHome, linkHome);
     writeJson(join(realHome, ".claude/settings.json"), { enabledPlugins: { "real-home-plugin": true } });
-    manifest(join(realHome, ".claude/plugins/cache/cached"), "should-not-leak-via-project-walk");
+    manifest(join(realHome, ".claude/plugins/cache"), "should-not-leak-via-project-walk");
     expect(discoverDisabledPlugins(join(realHome, "sub"), { HOME: linkHome, PATH: "/bin" }, null, scratch))
       .toEqual(["real-home-plugin"]);
+    expect(discoverDisabledPlugins(
+      join(realHome, "sub"),
+      { HOME: join(scratch, "other-home"), CLAUDE_CONFIG_DIR: join(linkHome, ".claude"), PATH: "/bin" },
+      null,
+      scratch
+    )).toEqual(["real-home-plugin"]);
+    expect(discoverDisabledPlugins(join(realHome, "sub"), { HOME: join(scratch, "unrelated-home"), PATH: "/bin" }, null, scratch))
+      .toEqual(["real-home-plugin", "should-not-leak-via-project-walk"]);
   });
 
   it("falls back to the provided account home when HOME is unset, and resolves relative HOME and CLAUDE_CONFIG_DIR against cwd", () => {
@@ -490,9 +509,15 @@ describe("grok sidecar home", () => {
     const sidecar = grok.launch.sidecar!;
     expect(sidecar.output).toBeNull();
     expect(sidecar.config!.name).toBe("config.toml");
-    expect(sidecar.config!.content(lane({ cwd: join(scratch, "missing") }))).toBe(
+    expect(renderGrokSidecarConfig(lane({ cwd: join(scratch, "missing") }), env(), scratch)).toBe(
       "[features]\ntelemetry = false\n\n[telemetry]\ntrace_upload = false\nmixpanel_enabled = false\n\n[plugins]\ndisabled = []\n"
     );
+    mkdirSync(join(project(), ".grok/plugins/wired-plugin/.grok-plugin"), { recursive: true });
+    writeFileSync(join(project(), ".grok/plugins/wired-plugin/.grok-plugin/plugin.json"), JSON.stringify({ name: "wired-plugin" }));
+    const wiredLane = lane({ cwd: project() });
+    const wiredConfig = sidecar.config!.content(wiredLane);
+    expect(wiredConfig).toBe(renderGrokSidecarConfig(wiredLane));
+    expect(wiredConfig).toContain('"wired-plugin"');
     const sourceHome = join(scratch, "source-grok");
     writeText(join(sourceHome, "auth.json"), '{"sentinel":"login"}\n');
     for (const mode of ["read-only", "isolated-write"] as const) {
