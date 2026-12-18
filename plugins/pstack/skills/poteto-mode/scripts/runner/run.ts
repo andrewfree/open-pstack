@@ -124,7 +124,6 @@ function reserveOutputs(lane: Lane): ModelStreams {
         mkdirSync(dirname(sidecar.config), { recursive: true, mode: 0o700 });
         writeFileSync(sidecar.config, declaredSidecar.config.content(lane), { encoding: "utf8", mode: 0o600, flag: "wx" });
       }
-      declaredSidecar.prepare?.(sidecar.directory, lane, process.env);
     }
     return { stdout, stderr };
   } catch (error) {
@@ -180,7 +179,10 @@ export function childEnvironment(
   lane: Lane,
   source: NodeJS.ProcessEnv = process.env
 ): NodeJS.ProcessEnv {
-  const policy = lane.adapter.environment(lane.access, providerSidecarFacts(lane)?.directory ?? null);
+  const policy = lane.adapter.environment(lane.access, providerSidecarFacts(lane)?.directory ?? null, {
+    cwd: lane.cwd,
+    sourceEnv: source,
+  });
   const keep = policy.kind === "allowlist"
     ? (key: string) => policy.names.includes(key) || policy.prefixes.some((prefix) => key.startsWith(prefix))
     : (key: string) => !policy.dropPrefixes.some((prefix) => key.startsWith(prefix));
