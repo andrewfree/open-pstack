@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { access } from "../registry/contract.ts";
@@ -535,6 +535,30 @@ describe("grok plugin discovery", () => {
     )).toEqual(["real-home-plugin"]);
     expect(discoverDisabledPlugins(join(realHome, "sub"), { HOME: join(scratch, "unrelated-home"), PATH: "/bin" }, null, scratch))
       .toEqual(["real-home-plugin", "should-not-leak-via-project-walk"]);
+
+    manifest(join(realHome, ".claude/plugins/legit"), "real-home-folder-plugin");
+    let longHomeParent = join(scratch, "lh");
+    let curLen = realpathSync(scratch).length + "/lh".length;
+    while (curLen + 101 < 980) {
+      longHomeParent = join(longHomeParent, "a".repeat(100));
+      curLen += 101;
+    }
+    longHomeParent = join(longHomeParent, "p".repeat(Math.max(1, 985 - curLen)));
+    mkdirSync(longHomeParent, { recursive: true });
+    const longHome = join(longHomeParent, "h");
+    const longConfigDir = join(longHomeParent, "c");
+    symlinkSync(realHome, longHome);
+    symlinkSync(join(realHome, ".claude"), longConfigDir);
+    expect(discoverDisabledPlugins(join(realHome, "sub"), { HOME: longHome, PATH: "/bin" }, null, scratch))
+      .toEqual(["real-home-folder-plugin", "real-home-plugin"]);
+    expect(discoverDisabledPlugins(
+      join(realHome, "sub"),
+      { HOME: join(scratch, "other-home"), CLAUDE_CONFIG_DIR: longConfigDir, PATH: "/bin" },
+      null,
+      scratch
+    )).toEqual(["real-home-folder-plugin", "real-home-plugin"]);
+    expect(renderGrokSidecarConfig(lane({ cwd: join(realHome, "sub") }), { HOME: longHome, PATH: "/bin" }, scratch))
+      .toContain('disabled = ["real-home-folder-plugin", "real-home-plugin"]\n');
   });
 
   it("falls back to the provided account home when HOME is unset, and resolves relative HOME and CLAUDE_CONFIG_DIR against cwd", () => {

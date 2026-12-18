@@ -253,21 +253,31 @@ export function discoverDisabledPlugins(
   const resolvedCwd = resolve(cwd);
   const home = nonBlank(sourceEnv.HOME)?.trim() ?? fallbackHome;
   const resolvedHome = home === null ? null : resolve(resolvedCwd, home);
+  const canonicalHome = resolvedHome === null ? null : realPath(resolvedHome);
   const configDir = nonBlank(sourceEnv.CLAUDE_CONFIG_DIR)?.trim() ?? null;
-  const configuredClaudeRoots = new Set(
-    [
-      resolvedHome === null ? null : join(resolvedHome, ".claude"),
-      configDir === null ? null : resolve(resolvedCwd, configDir),
-    ]
-      .filter((root): root is string => root !== null)
-      .map((root) => resolve(root))
-  );
+  const resolvedConfigDir = configDir === null ? null : resolve(resolvedCwd, configDir);
+  const rootEntries: Array<{ lexical: string; target: string }> = [];
+  if (resolvedHome !== null) {
+    rootEntries.push({
+      lexical: resolve(join(resolvedHome, ".claude")),
+      target: resolve(join(canonicalHome ?? resolvedHome, ".claude")),
+    });
+  }
+  if (resolvedConfigDir !== null) {
+    rootEntries.push({ lexical: resolvedConfigDir, target: resolvedConfigDir });
+  }
   const visitedClaudeRoots = new Set<string>();
-  for (const root of configuredClaudeRoots) {
-    visitedClaudeRoots.add(root);
-    const canonicalRoot = realPath(root);
+  const scannedRoots = new Set<string>();
+  for (const { lexical, target } of rootEntries) {
+    visitedClaudeRoots.add(lexical);
+    visitedClaudeRoots.add(target);
+    const canonicalRoot = realPath(target);
     if (canonicalRoot !== null) visitedClaudeRoots.add(canonicalRoot);
-    claudeRootPluginNames(root, resolvedCwd, names);
+    const scanRoot = canonicalRoot ?? target;
+    if (!scannedRoots.has(scanRoot)) {
+      scannedRoots.add(scanRoot);
+      claudeRootPluginNames(scanRoot, resolvedCwd, names);
+    }
   }
   const resolvedStopRoot = projectStopRoot === null ? null : resolve(resolvedCwd, projectStopRoot);
   const stopRoots = Array.from(new Set(
