@@ -115,6 +115,7 @@ export class LaunchRefusal extends Error {}
 export interface ProviderSidecar {
   readonly output: string | null;
   readonly config: { readonly name: string; content(lane: Lane): string } | null;
+  readonly prepare?: (directory: string, lane: Lane, sourceEnv: NodeJS.ProcessEnv) => void;
 }
 
 export interface ProviderAdapter {

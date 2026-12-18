@@ -14,6 +14,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { type AppRoute, appRoute } from "./registry/app-routes.ts";
 import { type Lane, type LaunchFacts, LaunchRefusal, type ParseResult } from "./registry/index.ts";
+import type { ProviderSidecar } from "./registry/contract.ts";
 import {
   ERROR_EVIDENCE_LIMIT,
   evidence,
@@ -88,6 +89,7 @@ function modelStreamPaths(receiptPath: string): { stdoutPath: string; stderrPath
 interface ReservedSidecar {
   readonly facts: NonNullable<LaunchFacts["providerSidecar"]>;
   readonly configContent: string | null;
+  readonly prepare: ProviderSidecar["prepare"];
 }
 
 function providerSidecar(lane: Lane): ReservedSidecar | null {
@@ -101,6 +103,7 @@ function providerSidecar(lane: Lane): ReservedSidecar | null {
       config: declared.config === null ? null : join(directory, declared.config.name),
     },
     configContent: declared.config?.content(lane) ?? null,
+    prepare: declared.prepare,
   };
 }
 
@@ -131,6 +134,7 @@ function reserveOutputs(lane: Lane): ModelStreams {
         mkdirSync(dirname(sidecar.facts.config), { recursive: true, mode: 0o700 });
         writeFileSync(sidecar.facts.config, sidecar.configContent, { encoding: "utf8", mode: 0o600, flag: "wx" });
       }
+      sidecar.prepare?.(sidecar.facts.directory, lane, process.env);
     }
     return { stdout, stderr };
   } catch (error) {

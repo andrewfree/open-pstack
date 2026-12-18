@@ -4,6 +4,7 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -20,6 +21,7 @@ import { main } from "./cli.ts";
 import { type LaneRequest, refusalOf, REGISTRY, resolveLane } from "./registry/index.ts";
 import { access, type Lane, type ProviderAdapter } from "./registry/contract.ts";
 import { devin } from "./providers/devin.ts";
+import { grok } from "./providers/grok.ts";
 import { opencode } from "./providers/opencode.ts";
 import { BASE_ALLOWLIST, BASE_PREFIXES } from "./providers/shared.ts";
 import type { ProviderId } from "./registry/family.ts";
@@ -29,6 +31,7 @@ let scratch = "";
 let bin = "";
 let previousPath: string | undefined;
 let previousCodexHome: string | undefined;
+let previousHomes: Record<"HOME" | "CLAUDE_CONFIG_DIR" | "GROK_HOME", string | undefined> | undefined;
 
 function streamPath(path: string | null): string {
   if (path === null) throw new Error("expected a reserved stream artifact path");
@@ -277,6 +280,14 @@ beforeEach(() => {
   process.env.PATH = `${bin}:${dirname(process.execPath)}:${previousPath ?? ""}`;
   previousCodexHome = process.env.CODEX_HOME;
   process.env.CODEX_HOME = join(scratch, "codex-home");
+  previousHomes = {
+    HOME: process.env.HOME,
+    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+    GROK_HOME: process.env.GROK_HOME,
+  };
+  process.env.HOME = join(scratch, "home");
+  process.env.GROK_HOME = join(scratch, "grok-home");
+  delete process.env.CLAUDE_CONFIG_DIR;
   delete process.env.FAKE_CODEX_TRUST_BLOCK;
   delete process.env.GROK_FAKE_TIMEOUT;
   delete process.env.GROK_FAKE_INVALID_MODEL;
@@ -307,6 +318,10 @@ afterEach(() => {
   process.env.PATH = previousPath;
   if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
   else process.env.CODEX_HOME = previousCodexHome;
+  for (const name of ["HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME"] as const) {
+    if (previousHomes?.[name] === undefined) delete process.env[name];
+    else process.env[name] = previousHomes[name];
+  }
   delete process.env.FAKE_CODEX_TRUST_BLOCK;
   delete process.env.GROK_FAKE_TIMEOUT;
   delete process.env.GROK_FAKE_INVALID_MODEL;
@@ -760,6 +775,119 @@ const startedPath =`));
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
+    }
+  });
+
+  function restoreXaiKey(inherited: string | undefined): void {
+    if (inherited === undefined) delete process.env.XAI_API_KEY;
+    else process.env.XAI_API_KEY = inherited;
+  }
+
+  function fakeGrokReportingHome(captured: string): void {
+    writeFileSync(join(bin, "grok"), `#!/usr/bin/env bun
+import { appendFileSync, existsSync, lstatSync, readFileSync } from "node:fs";
+const stage = process.argv[2] === "models" ? "preflight" : "model";
+const home = process.env.GROK_HOME;
+const config = readFileSync(home + "/config.toml", "utf8");
+const authPath = home + "/auth.json";
+const auth = !existsSync(authPath) ? "absent" : lstatSync(authPath).isSymbolicLink() ? "symlink" : "regular";
+const apiKey = process.env.XAI_API_KEY ?? null;
+appendFileSync(${JSON.stringify(captured)}, JSON.stringify({ stage, home, config, auth, apiKey }) + "\\n");
+if (stage === "preflight") {
+  console.log("You are logged in with grok.com.\\nAvailable models:\\n  * grok-4.6 (default)");
+  process.exit(0);
+}
+const model = process.argv[process.argv.indexOf("--model") + 1];
+console.log(JSON.stringify({type:"assistant",message:{content:[{type:"text",text:"progress"}]}}));
+console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,result:"GROK_OK",session_id:"g1",usage:{input_tokens:30,output_tokens:4,total_tokens:34},total_cost_usd:0.02,modelUsage:{[model + "-build"]:{}}}));
+`);
+    chmodSync(join(bin, "grok"), 0o755);
+  }
+
+  it("runs both Grok stages from the run-owned GROK_HOME with the discovered plugins disabled and the stored login linked", async () => {
+    const sourceHome = join(scratch, "source-grok");
+    const userHome = join(scratch, "user-home");
+    const storedLogin = '{"sentinel":"stored-login"}\n';
+    const operatorConfig = '[plugins]\nenabled = ["operator-choice"]\n';
+    mkdirSync(sourceHome);
+    mkdirSync(join(userHome, ".claude"), { recursive: true });
+    writeFileSync(join(sourceHome, "auth.json"), storedLogin);
+    writeFileSync(join(sourceHome, "config.toml"), operatorConfig);
+    writeFileSync(join(userHome, ".claude/settings.json"), JSON.stringify({ enabledPlugins: { "papercuts@papercuts": true } }));
+    mkdirSync(join(scratch, ".grok/plugins/thing/.grok-plugin"), { recursive: true });
+    writeFileSync(join(scratch, ".grok/plugins/thing/.grok-plugin/plugin.json"), JSON.stringify({ name: "thing" }));
+    const captured = join(scratch, "grok-home.txt");
+    fakeGrokReportingHome(captured);
+    const inheritedKey = process.env.XAI_API_KEY;
+    process.env.HOME = userHome;
+    process.env.GROK_HOME = sourceHome;
+    process.env.XAI_API_KEY = "xai-key";
+    const input = options("grok", "grok-sidecar-home");
+    const providerDir = `${input.receiptPath}.provider`;
+    const config = '[plugins]\ndisabled = ["papercuts", "thing"]\n';
+    try {
+      const result = await runLane(laneOf(input));
+      expect(result.exitCode).toBe(0);
+      expect(receipt(input.receiptPath)).toMatchObject({ status: "complete", preflight: { status: "passed" } });
+      expect(readFileSync(captured, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line))).toEqual([
+        { stage: "preflight", home: providerDir, config, auth: "symlink", apiKey: "xai-key" },
+        { stage: "model", home: providerDir, config, auth: "symlink", apiKey: "xai-key" },
+      ]);
+      expect(statSync(providerDir).mode & 0o777).toBe(0o700);
+      expect(statSync(join(providerDir, "config.toml")).mode & 0o777).toBe(0o600);
+      expect(readFileSync(join(providerDir, "config.toml"), "utf8")).toBe(config);
+      expect(realpathSync(join(providerDir, "auth.json"))).toBe(realpathSync(join(sourceHome, "auth.json")));
+      expect(readFileSync(join(sourceHome, "auth.json"), "utf8")).toBe(storedLogin);
+      expect(readFileSync(join(sourceHome, "config.toml"), "utf8")).toBe(operatorConfig);
+      rmSync(providerDir, { recursive: true, force: true });
+      expect(existsSync(join(sourceHome, "auth.json"))).toBe(true);
+      expect(readFileSync(join(sourceHome, "auth.json"), "utf8")).toBe(storedLogin);
+    } finally {
+      restoreXaiKey(inheritedKey);
+    }
+  });
+
+  it("runs a Grok lane without auth.json when the source home has none, so XAI_API_KEY alone suffices", async () => {
+    const captured = join(scratch, "grok-home.txt");
+    fakeGrokReportingHome(captured);
+    const inheritedKey = process.env.XAI_API_KEY;
+    process.env.XAI_API_KEY = "xai-key";
+    const input = options("grok", "grok-sidecar-key");
+    const providerDir = `${input.receiptPath}.provider`;
+    try {
+      expect((await runLane(laneOf(input))).exitCode).toBe(0);
+      expect(readFileSync(captured, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line))).toEqual([
+        { stage: "preflight", home: providerDir, config: "[plugins]\ndisabled = []\n", auth: "absent", apiKey: "xai-key" },
+        { stage: "model", home: providerDir, config: "[plugins]\ndisabled = []\n", auth: "absent", apiKey: "xai-key" },
+      ]);
+      expect(existsSync(join(providerDir, "auth.json"))).toBe(false);
+      expect(existsSync(join(scratch, "grok-home", "auth.json"))).toBe(false);
+    } finally {
+      restoreXaiKey(inheritedKey);
+    }
+  });
+
+  it("rolls back the run-owned GROK_HOME, its config and its auth link when preparation fails", async () => {
+    const sourceHome = join(scratch, "source-grok");
+    mkdirSync(sourceHome);
+    writeFileSync(join(sourceHome, "auth.json"), "stored-login");
+    process.env.GROK_HOME = sourceHome;
+    const input = options("grok", "grok-sidecar-rollback");
+    const providerDir = `${input.receiptPath}.provider`;
+    const sidecar = grok.launch.sidecar!;
+    const prepare = sidecar.prepare!;
+    const failing = spyOn(sidecar, "prepare").mockImplementation((directory, lane, sourceEnv) => {
+      prepare(directory, lane, sourceEnv);
+      throw new Error("preparation failed");
+    });
+    try {
+      await expect(runLane(laneOf(input))).rejects.toThrow("preparation failed");
+      for (const path of [input.outputPath, input.receiptPath, `${input.receiptPath}.stdout`, `${input.receiptPath}.stderr`, providerDir]) {
+        expect([path, existsSync(path)]).toEqual([path, false]);
+      }
+      expect(readFileSync(join(sourceHome, "auth.json"), "utf8")).toBe("stored-login");
+    } finally {
+      failing.mockRestore();
     }
   });
 
@@ -2318,6 +2446,7 @@ describe("childEnvironment", () => {
     const source = Object.fromEntries(cases.map(([name]) => [name, `${name}-value`]));
     const kept = {
       ...Object.fromEntries(cases.filter(([, keep]) => keep).map(([name]) => [name, `${name}-value`])),
+      GROK_HOME: `${options("grok").receiptPath}.provider`,
       GROK_CLAUDE_MCPS_ENABLED: "false",
       GROK_CURSOR_MCPS_ENABLED: "false",
       GROK_CODEX_MCPS_ENABLED: "false",
