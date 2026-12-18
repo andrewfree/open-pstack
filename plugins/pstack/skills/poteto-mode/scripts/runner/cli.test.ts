@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main, parseArgs } from "./cli.ts";
@@ -97,18 +97,20 @@ describe("runner CLI parsing", () => {
   it("refuses Antigravity Flash with a usage error and writes no receipt", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "pstack-cli-test-"));
     try {
+      const prompt = join(cwd, "prompt.md");
+      writeFileSync(prompt, "Reply with PONG.\n");
       const receipt = join(cwd, "receipt.json");
       let stderr = "";
       const args = [
         "--parent", "claude", "--provider", "agy", "--model", "gemini-3.8-flash", "--effort", "high",
-        "--mode", "read-only", "--prompt", join(cwd, "prompt.md"), "--cwd", cwd,
+        "--mode", "read-only", "--prompt", prompt, "--cwd", cwd,
         "--output", join(cwd, "output.md"), "--receipt", receipt,
       ];
       expect(await main(args, Date.now(), { stdout: () => {}, stderr: (value) => { stderr += value; } })).toBe(64);
       expect(stderr).toStartWith(
         "error: agy:gemini-3.8-flash is refused: Antigravity CLI no longer lists gemini-3.8-flash in agy models (checked 1.5.27 through 1.6.0); use agy:gemini-4-neon\n"
       );
-      expect(existsSync(receipt)).toBe(false);
+      expect(readdirSync(cwd)).toEqual(["prompt.md"]);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

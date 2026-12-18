@@ -141,7 +141,7 @@ export const FAMILIES = [
     label: "Gemini 3.8 Flash (Antigravity)",
     provider: "agy",
     model: "gemini-3.8-flash",
-    // In Antigravity CLI 1.3.6, the bare slug ran gemini-3.8-flash-high.
+    // `agy models`, Antigravity CLI 1.3.6. Gemini 3.7 Flash is not listed. The bare slug runs gemini-3.8-flash-high.
     efforts: { low: "gemini-3.8-flash-low", medium: "gemini-3.8-flash-medium", high: "gemini-3.8-flash-high" },
     defaultEffort: "high",
     upstream: null,

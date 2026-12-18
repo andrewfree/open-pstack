@@ -92,6 +92,11 @@ describe("agy preflight", () => {
     }
   });
 
+  it("records gemini-3.8-flash in the 1.3.6 fixture and its absence in the 1.5.27 fixture", () => {
+    expect(fixture("models-logged-in.txt")).toContain("gemini-3.8-flash-high");
+    expect(fixture("models-logged-in-1.5.27.txt")).not.toContain("gemini-3.8-flash");
+  });
+
   it("reads exit 0 without the variant as an unavailable model", () => {
     expect(preflight(0, fixture("models-logged-in-1.5.27.txt"), "", { model: "gemini-3.7-flash", effort: "default" }))
       .toEqual({ kind: "unavailable-model" });

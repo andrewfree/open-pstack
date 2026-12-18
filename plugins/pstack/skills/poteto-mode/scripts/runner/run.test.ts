@@ -3083,15 +3083,21 @@ result({ response: JSON.stringify(observed) + "\\n" });`;
     writeFileSync(executable, `#!/usr/bin/env bun
 import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(started)}, "started");
-`, { mode: 0o755 });
+`);
+    chmodSync(executable, 0o755);
     const input = agyOptions("agy-flash", { model: "gemini-3.8-flash" });
     const result = Bun.spawnSync(runnerArgs(input), {
       env: { ...process.env, PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin` },
     });
     expect(result.stderr.toString()).toStartWith("error: agy:gemini-3.8-flash is refused:");
+    expect(result.stderr.toString()).toContain("use agy:gemini-4-neon");
     expect(result.exitCode).toBe(64);
     expect(existsSync(started)).toBe(false);
     expect(existsSync(input.receiptPath)).toBe(false);
+    expect(existsSync(input.outputPath)).toBe(false);
+    expect(existsSync(`${input.receiptPath}.stdout`)).toBe(false);
+    expect(existsSync(`${input.receiptPath}.stderr`)).toBe(false);
+    expect(existsSync(`${input.receiptPath}.provider`)).toBe(false);
   });
 
   for (const effort of ["low", "medium", "high", "xhigh"] as const) {
