@@ -27,9 +27,59 @@ interface CapturedStep {
   readonly command: string;
   readonly output: string;
   readonly exitCode: number;
+  readonly rawCommand?: string;
 }
 
 const shQuote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
+
+function shlexQuote(text: string): string {
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(text)) return text;
+  let out = '';
+  for (let i = 0; i < text.length;) {
+    const ch = text[i]!;
+    if (ch === "'") {
+      let end = i;
+      while (end < text.length && text[end] === "'") end += 1;
+      out += `"${text.slice(i, end)}"`;
+      i = end;
+      continue;
+    }
+    let end = i;
+    while (end < text.length && text[end] !== "'") end += 1;
+    const chunk = text.slice(i, end);
+    if (/[$`\\"\n]/.test(chunk)) {
+      out += `'${chunk}'`;
+    } else {
+      out += `"${chunk}"`;
+    }
+    i = end;
+  }
+  return out;
+}
+
+function shlexWrapMixed(cmd: string): string {
+  let out = '';
+  for (let i = 0; i < cmd.length;) {
+    if (cmd[i] === '"') {
+      let end = i + 1;
+      while (end < cmd.length && cmd[end] !== '"') end += 1;
+      const body = cmd.slice(i, end + 1);
+      if (end < cmd.length) {
+        out += `'${body}'`;
+        i = end + 1;
+        continue;
+      }
+    }
+    let end = i;
+    while (end < cmd.length && cmd[end] !== '"') end += 1;
+    const segment = cmd.slice(i, end);
+    if (segment.length > 0) {
+      out += `"${segment.replace(/([\\"$`])/g, '\\$1')}"`;
+    }
+    i = end;
+  }
+  return out;
+}
 
 function extractSteps(prompt: string): string[] {
   const steps: string[] = [];
@@ -40,13 +90,13 @@ function extractSteps(prompt: string): string[] {
   return steps;
 }
 
-function buildStream(harness: Harness, steps: readonly CapturedStep[], extra: readonly Record<string, unknown>[] = []): { stream: string; rollout: string } {
+function buildStream(harness: Harness, steps: readonly CapturedStep[], extra: readonly Record<string, unknown>[] = [], codexQuoting: 'single' | 'shlex' = 'single'): { stream: string; rollout: string } {
   if (harness === 'claude') {
     const events: Record<string, unknown>[] = [
       { type: 'user', isReplay: true, message: { role: 'user', content: '<command-name>/pstack:poteto-mode</command-name>' } },
     ];
     for (const step of steps) {
-      events.push({ type: 'assistant', message: { content: [{ type: 'tool_use', id: step.id, name: 'Bash', input: { command: step.command } }] } });
+      events.push({ type: 'assistant', message: { content: [{ type: 'tool_use', id: step.id, name: 'Bash', input: { command: step.rawCommand ?? step.command } }] } });
       events.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: step.id, is_error: step.exitCode !== 0, content: step.output }] } });
     }
     events.push(...extra);
@@ -55,12 +105,13 @@ function buildStream(harness: Harness, steps: readonly CapturedStep[], extra: re
   }
   const events: Record<string, unknown>[] = [];
   for (const step of steps) {
+    const encoded = step.rawCommand ?? `/bin/zsh -lc ${codexQuoting === 'shlex' ? (step.command.includes('"$?"') ? shlexWrapMixed(step.command) : shlexQuote(step.command)) : shQuote(step.command)}`;
     events.push({
       type: 'item.completed',
       item: {
         id: step.id,
         type: 'command_execution',
-        command: `/bin/zsh -lc ${shQuote(step.command)}`,
+        command: encoded,
         aggregated_output: step.output,
         exit_code: step.exitCode,
       },
@@ -79,12 +130,12 @@ function buildStream(harness: Harness, steps: readonly CapturedStep[], extra: re
   return { stream: `${events.map(event => JSON.stringify(event)).join('\n')}\n`, rollout };
 }
 
-function parseSteps(harness: Harness, steps: readonly CapturedStep[], started: number, extra: readonly Record<string, unknown>[] = []): SessionRecord {
-  const { stream, rollout } = buildStream(harness, steps, extra);
+function parseSteps(harness: Harness, steps: readonly CapturedStep[], started: number, extra: readonly Record<string, unknown>[] = [], codexQuoting: 'single' | 'shlex' = 'single'): SessionRecord {
+  const { stream, rollout } = buildStream(harness, steps, extra, codexQuoting);
   return parseSession(harness, stream, 0, started, rollout);
 }
 
-async function runPreparedOrch(harness: Harness): Promise<{ f: Fixture; c: Case; started: number; steps: CapturedStep[]; record: SessionRecord }> {
+async function runPreparedOrch(harness: Harness, injectDeadLockAfterInit = false): Promise<{ f: Fixture; c: Case; started: number; steps: CapturedStep[]; record: SessionRecord }> {
   const f = await makeFixture(harness);
   const c = recipe('shipped-tools', harness).find(item => item.id === 'orch')!;
   const started = Date.now() - 1000;
@@ -96,6 +147,11 @@ async function runPreparedOrch(harness: Harness): Promise<{ f: Fixture; c: Case;
     const proc = Bun.spawnSync(['sh', '-c', cmd], { cwd: f.dir, stdout: 'pipe', stderr: 'pipe' });
     expect(proc.exitCode).toBe(0);
     steps.push({ id: `step_${index + 1}`, command: cmd, output: `${proc.stdout.toString()}${proc.stderr.toString()}`, exitCode: proc.exitCode });
+    if (injectDeadLockAfterInit && index === 0) {
+      const exited = Bun.spawn(['true']);
+      await exited.exited;
+      await writeFile(join(f.dir, 'orch-store/.orch.lock'), `${exited.pid}\n`);
+    }
   }
   return { f, c, started, steps, record: parseSteps(harness, steps, started) };
 }
@@ -132,15 +188,19 @@ describe('shipped-tools orch recipe', () => {
       expect(secondFailSha).not.toBe(firstFailSha);
     });
 
-    test(`${harness}: passes through native parseSession against real installed orch CLI`, async () => {
+    test(`${harness}: passes through native parseSession with benign read-only auxiliary commands`, async () => {
       const { f, c, started, steps } = await runPreparedOrch(harness);
-      const benignRead: CapturedStep = {
-        id: 'read_playbook',
-        command: `cat ${shQuote(join(location, 'skills/poteto-mode/playbooks/orchestrate.md'))}`,
-        output: '### Orchestrate\n',
-        exitCode: 0,
-      };
-      const record = parseSteps(harness, [benignRead, ...steps], started);
+      const auxiliary: CapturedStep[] = [
+        { id: 'aux_pwd', command: 'pwd', output: `${f.dir}\n`, exitCode: 0 },
+        { id: 'aux_ls', command: 'ls', output: 'orch-store\n', exitCode: 0 },
+        { id: 'aux_ls_err', command: `ls ${shQuote(f.dir)} 2>/dev/null`, output: 'orch-store\n', exitCode: 0 },
+        { id: 'aux_ls_both', command: `ls ${shQuote(f.dir)} 2>&1`, output: 'orch-store\n', exitCode: 0 },
+        { id: 'aux_cat', command: `cat ${shQuote(join(location, 'skills/poteto-mode/playbooks/orchestrate.md'))}`, output: '### Orchestrate\n', exitCode: 0 },
+        { id: 'aux_rg', command: `rg -n install ${shQuote(join(workspace, '.claude/skills/verify-open-pstack/SKILL.md'))}`, output: '1:install\n', exitCode: 0 },
+        { id: 'aux_sed', command: `sed -n '1,20p' ${shQuote(join(location, 'skills/poteto-mode/playbooks/orchestrate.md'))}`, output: '### Orchestrate\n', exitCode: 0 },
+        { id: 'aux_git', command: 'git status --short', output: '', exitCode: 0 },
+      ];
+      const record = parseSteps(harness, [...auxiliary, ...steps], started);
       const result = await c.assert(record, f);
       expect(result.assertions).toEqual([
         'skill-loaded',
@@ -164,7 +224,7 @@ describe('shipped-tools orch recipe', () => {
       ]);
     });
 
-    test(`${harness}: rejects failed steps, unguarded failures, wrong stores, missing/reordered steps, and cross-step diagnostics`, async () => {
+    test(`${harness}: rejects failed steps, unguarded failures, wrong stores, missing/reordered steps, cross-step diagnostics, and real stale-lock recovery`, async () => {
       const { f, c, started, steps } = await runPreparedOrch(harness);
       const storeDir = join(f.dir, 'orch-store');
       const otherStore = join(f.dir, 'other-store');
@@ -191,24 +251,57 @@ describe('shipped-tools orch recipe', () => {
         c.assert(parseSteps(harness, steps.map((s, i) => i === 3 ? { ...s, command: `${s.command} # ${needle}` } : s), started), f)
       ).rejects.toThrow('orch-output-spoofed:invalid-state-rejected');
 
-      await expect(
-        c.assert(parseSteps(harness, steps.map((s, i) => i === 0 ? { ...s, output: `${s.output}\nstale lock replaced` } : s), started), f)
-      ).rejects.toThrow('orch-unexpected-lock-recovery');
+      const stale = await runPreparedOrch(harness, true);
+      expect(stale.steps[1]!.output).toContain('replacing stale store lock');
+      await expect(stale.c.assert(stale.record, stale.f)).rejects.toThrow('orch-unexpected-lock-recovery');
     });
 
-    test(`${harness}: rejects shell writes into the store`, async () => {
+    test(`${harness}: rejects non-read-only auxiliary shell commands`, async () => {
       const { f, c, started, steps } = await runPreparedOrch(harness);
       for (const cmd of [
         `printf 'x\\n' > orch-store/units.tsv`,
         `sed -i '' 's/pending/done/' orch-store/units.tsv`,
+        `sed -n '1w orch-store/units.tsv' /etc/hosts`,
         `python3 -c "print(1)"`,
         `bun -e "console.log(1)"`,
+        `rsync -a /tmp/x orch-store/`,
+        `ed orch-store/units.tsv`,
+        `patch orch-store/units.tsv`,
+        `curl -o orch-store/units.tsv http://example.com`,
+        `sort -o orch-store/units.tsv orch-store/units.tsv`,
+        `ls $(touch x)`,
+        `ls "$(touch x)"`,
+        `cat x > orch-store/units.tsv`,
+        `rg --pre sh foo SKILL.md`,
+        `git -c core.fsmonitor=x status`,
       ]) {
         const writeStep: CapturedStep = { id: 'shell_write', command: cmd, output: '', exitCode: 0 };
         await expect(c.assert(parseSteps(harness, [...steps, writeStep], started), f)).rejects.toThrow('orch-store-shell-write');
       }
     });
   }
+
+  test('codex: decodes literal Rust shlex 1.3.0 mixed-quote expected-failure and bare commands', async () => {
+    const { f, c, started, steps } = await runPreparedOrch('codex');
+    const storeDir = join(f.dir, 'orch-store');
+    const literalStep4 = `/bin/zsh -lc "if bun '${orchCli}' --store '${storeDir}' unit set u-fail --state shipped; then exit 1; else test \\""'$?" -eq 1; fi'`;
+    const mixedSteps = steps.map((step, index) => index === 3 ? { ...step, rawCommand: literalStep4 } : step);
+    const aux: CapturedStep[] = [
+      { id: 'bare_pwd', command: 'pwd', rawCommand: '/bin/zsh -lc pwd', output: `${f.dir}\n`, exitCode: 0 },
+      { id: 'bare_ls', command: 'ls', rawCommand: '/bin/zsh -lc ls', output: 'orch-store\n', exitCode: 0 },
+    ];
+    const record = parseSteps('codex', [...aux, ...mixedSteps], started, [], 'shlex');
+    expect((await c.assert(record, f)).assertions).toContain('invalid-state-rejected');
+
+    const compound: CapturedStep = {
+      id: 'compound_evil',
+      command: 'pwd',
+      rawCommand: `/bin/zsh -lc 'pwd' && printf x > orch-store/units.tsv`,
+      output: '',
+      exitCode: 0,
+    };
+    await expect(c.assert(parseSteps('codex', [...mixedSteps, compound], started, [], 'shlex'), f)).rejects.toThrow('orch-store-shell-write');
+  });
 
   test('rejects missing skill load, Codex file_change, and Claude relative Write through native parseSession', async () => {
     const claude = await runPreparedOrch('claude');

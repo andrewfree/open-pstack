@@ -1183,7 +1183,7 @@ function catalog(harness: Harness): Case[] {
 
 const ORCH_CLI = 'skills/poteto-mode/scripts/orch/orch.ts';
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'NotebookEdit', 'apply_patch', 'file_change']);
-const SHELL_WRITE_RE = /(?:>>?|\b(?:tee|mv|cp|rm|ln|mkdir|touch|chmod|install|truncate|python\d*|node|bun|perl|ruby|awk|dd|sh|bash|zsh|eval|xargs|git)\b|\bsed\b(?=[^\n]*(?:\s-[a-zA-Z]*i|\s--in-place)))/;
+const READ_ONLY_BINS = new Set(['pwd', 'ls', 'cat', 'head', 'tail', 'nl', 'wc', 'stat', 'file']);
 
 interface OrchStep {
   readonly index: number;
@@ -1196,13 +1196,153 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function decodeShellWord(raw: string): string | null {
+  if (!raw.length) return null;
+  let out = '';
+  for (let i = 0; i < raw.length;) {
+    const ch = raw[i]!;
+    if (ch === "'") {
+      const end = raw.indexOf("'", i + 1);
+      if (end < 0) return null;
+      out += raw.slice(i + 1, end);
+      i = end + 1;
+    } else if (ch === '"') {
+      i += 1;
+      let closed = false;
+      while (i < raw.length) {
+        const inner = raw[i]!;
+        if (inner === '"') {
+          i += 1;
+          closed = true;
+          break;
+        }
+        if (inner === '\\') {
+          if (i + 1 >= raw.length) return null;
+          const next = raw[i + 1]!;
+          if (next === '\n') {
+            i += 2;
+            continue;
+          }
+          out += next === '"' || next === '\\' || next === '$' || next === '`' ? next : `\\${next}`;
+          i += 2;
+          continue;
+        }
+        out += inner;
+        i += 1;
+      }
+      if (!closed) return null;
+    } else if (ch === '\\') {
+      if (i + 1 >= raw.length) return null;
+      out += raw[i + 1]!;
+      i += 2;
+    } else if (/\s|[;|&<>()]/.test(ch)) {
+      return null;
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  return out;
+}
+
 function unwrapShell(command: string): string {
   const trimmed = command.trim();
-  const single = /^\/bin\/(?:z|ba)?sh\s+-[A-Za-z]*c\s+'((?:[^']|'\\'')*)'$/.exec(trimmed);
-  if (single) return single[1]!.replaceAll("'\\''", "'");
-  const double = /^\/bin\/(?:z|ba)?sh\s+-[A-Za-z]*c\s+"((?:\\.|[^"\\])*)"$/.exec(trimmed);
-  if (double) return double[1]!.replace(/\\(["\\$`])/g, '$1');
-  return trimmed;
+  const wrapped = /^\/bin\/(?:z|ba)?sh\s+-[A-Za-z]*c\s+([\s\S]+)$/.exec(trimmed);
+  if (!wrapped) return trimmed;
+  const decoded = decodeShellWord(wrapped[1]!);
+  return decoded === null ? trimmed : decoded.trim();
+}
+
+function splitReadOnlyWords(command: string): string[] | null {
+  const words: string[] = [];
+  let current = '';
+  let inWord = false;
+  for (let i = 0; i < command.length;) {
+    const ch = command[i]!;
+    if (ch === '\n' || ch === '\r') return null;
+    if (ch === ' ' || ch === '\t') {
+      if (inWord) {
+        words.push(current);
+        current = '';
+        inWord = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (!inWord) {
+      if (command.startsWith('2>/dev/null', i) && (i + 11 === command.length || command[i + 11] === ' ' || command[i + 11] === '\t')) {
+        i += 11;
+        continue;
+      }
+      if (command.startsWith('2>&1', i) && (i + 4 === command.length || command[i + 4] === ' ' || command[i + 4] === '\t')) {
+        i += 4;
+        continue;
+      }
+    }
+    if (ch === "'") {
+      const end = command.indexOf("'", i + 1);
+      if (end < 0) return null;
+      current += command.slice(i + 1, end);
+      inWord = true;
+      i = end + 1;
+      continue;
+    }
+    if (ch === '"') {
+      inWord = true;
+      i += 1;
+      let closed = false;
+      while (i < command.length) {
+        const inner = command[i]!;
+        if (inner === '"') {
+          i += 1;
+          closed = true;
+          break;
+        }
+        if (inner === '`' || (inner === '$' && command[i + 1] === '(')) return null;
+        if (inner === '\\') {
+          if (i + 1 >= command.length) return null;
+          const next = command[i + 1]!;
+          current += next === '"' || next === '\\' || next === '$' || next === '`' ? next : `\\${next}`;
+          i += 2;
+          continue;
+        }
+        current += inner;
+        i += 1;
+      }
+      if (!closed) return null;
+      continue;
+    }
+    if (ch === '\\') {
+      if (i + 1 >= command.length) return null;
+      current += command[i + 1]!;
+      inWord = true;
+      i += 2;
+      continue;
+    }
+    if (/[;&|`<>()]/.test(ch) || (ch === '$' && command[i + 1] === '(')) return null;
+    current += ch;
+    inWord = true;
+    i += 1;
+  }
+  if (inWord) words.push(current);
+  return words.length > 0 ? words : null;
+}
+
+function isReadOnlyAuxiliary(command: string): boolean {
+  const words = splitReadOnlyWords(command);
+  if (!words || words.length === 0) return false;
+  const [bin, ...rest] = words;
+  if (READ_ONLY_BINS.has(bin!)) return true;
+  if (bin === 'rg' || bin === 'grep') {
+    return !rest.some(arg => arg === '--pre' || arg === '--pre-glob' || arg.startsWith('--pre=') || arg.startsWith('--pre-glob='));
+  }
+  if (bin === 'sed') {
+    return rest.length >= 3 && rest[0] === '-n' && /^\d+(?:,\d+)?p$/.test(rest[1]!) && !rest.slice(2).some(arg => arg.startsWith('-'));
+  }
+  if (bin === 'git') {
+    return (rest[0] === 'status' || rest[0] === 'rev-parse') && !rest.slice(1).some(arg => arg === '--output' || arg.startsWith('--output='));
+  }
+  return false;
 }
 
 function quotedPathPattern(values: readonly string[]): string {
@@ -1318,7 +1458,7 @@ function orchCase(): Case {
           if (matchesOrchStep(unwrapped, step, cliNames, storeNames)) {
             if (tool.failed) throw new Error(`orch-step-failed:${step.index}`);
             const output = tool.result ?? '';
-            if (/stale lock|store lock held/i.test(output)) throw new Error('orch-unexpected-lock-recovery');
+            if (/replacing stale store lock|stealing store lock|store lock held/i.test(output)) throw new Error('orch-unexpected-lock-recovery');
             if (step.rejection) {
               const [id, needle] = step.rejection;
               if (!output.includes(needle)) throw new Error(`orch-rejection-missing:${id}`);
@@ -1329,7 +1469,7 @@ function orchCase(): Case {
           }
         }
         if (cliNames.some(name => unwrapped.includes(name))) throw new Error(`orch-unexpected-step:${nextStep + 1}`);
-        if (SHELL_WRITE_RE.test(unwrapped)) throw new Error('orch-store-shell-write');
+        if (!isReadOnlyAuxiliary(unwrapped)) throw new Error('orch-store-shell-write');
       }
       if (nextStep < steps.length) throw new Error(`orch-step-missing:${nextStep + 1}`);
       const unitsPath = join(dir, 'units.tsv'), ledgerPath = join(dir, 'ledger.tsv'), statusPath = join(dir, 'status.md');
