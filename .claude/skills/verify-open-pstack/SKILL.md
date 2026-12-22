@@ -123,6 +123,7 @@ Read receipts as data, never shell input. Do not put credentials in prompts or p
 - scripts/provenance.ts
 - scripts/reflect.test.ts
 - scripts/runner.test.ts
+- scripts/shipped-tools.test.ts
 - scripts/skill-invocation.test.ts
 - scripts/t3-app.test.ts
 - scripts/t3-app.ts

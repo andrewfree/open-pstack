@@ -20,4 +20,9 @@ A mock test is not live proof. Never perform PR writes from a candidate process 
 
 ## Headless
 
-The `shipped-tools` recipe in `recipes.ts` has the installed `show-me-your-work` workflow run its `log.sh` against a fixture TSV. It asserts the helper command ran from the installed plugin and the persisted row, including formula escaping. `orch`, `watch-pr`, `check-plan`, and the worktree audit have no case yet.
+The `shipped-tools` recipe in `recipes.ts` runs two cases:
+
+- `log`: has the installed `show-me-your-work` workflow run its `log.sh` against a fixture TSV, asserting the helper command ran from the installed plugin and the persisted row, including formula escaping.
+- `orch`: has the installed `poteto-mode` workflow run `skills/poteto-mode/scripts/orch/orch.ts` directly against a disposable store, asserting invalid unit state rejection, `NOT-VERIFIED` and blocking-verdict `done` gates, `verifier-failed` protection against unnamed and named self-reports, attributed `unit-test-verified` recovery from `verifier-blocked`, append-only `ledger.tsv` retention, clean lock release, and `status.md` summary counts.
+
+`watch-pr`, `check-plan`, and the worktree audit have no case yet.

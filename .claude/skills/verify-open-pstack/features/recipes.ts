@@ -1181,6 +1181,112 @@ function catalog(harness: Harness): Case[] {
   return [consumeSheet(harness, true), consumeSheet(harness, false), ...(harness === 'claude' ? [nativeAgents] : [])];
 }
 
+const ORCH_CLI = 'skills/poteto-mode/scripts/orch/orch.ts';
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'NotebookEdit', 'apply_patch']);
+
+function orchCase(): Case {
+  let failSha = 'fail-fixture', recoverSha = 'recover-fixture';
+  const storeDir = (f: Fixture) => join(f.dir, 'orch-store');
+  const cliPath = (f: Fixture) => join(f.location, ORCH_CLI);
+  return {
+    id: 'orch',
+    codexSandbox: 'danger-full-access',
+    async prepare(f) {
+      const nonce = crypto.randomUUID().slice(0, 8);
+      failSha = `fail-${nonce}`;
+      recoverSha = `recover-${nonce}`;
+      await rm(storeDir(f), { recursive: true, force: true });
+    },
+    prompt(f) {
+      const cli = sh(cliPath(f)), store = sh(storeDir(f));
+      const cmd = (args: string) => `bun ${cli} --store ${store} ${args}`;
+      return `${invoke(f.harness, 'poteto-mode', `Do no engineering work. Run these exact \`orch\` CLI commands in order directly from ${f.dir} without wrapper script files or \`cd\`, never creating or editing files inside ${storeDir(f)} directly, and never redirecting, suppressing, or filtering stdout or stderr away from command output. For each step marked expected-failure, verify it exits 1 and prints its error message, then continue to the next step:
+1. ${cmd('init')}
+2. ${cmd('unit add u-fail --track build')}
+3. ${cmd('unit add u-recover --track backend')}
+4. expected-failure: ${cmd('unit set u-fail --state shipped')}
+5. expected-failure: ${cmd(`unit set u-fail --state done --pr 42 --sha ${failSha}`)}
+6. ${cmd(`ledger record 42 ${failSha} verifier-failed --evidence reports/fail.md --verifier opus`)}
+7. expected-failure: ${cmd(`ledger record 42 ${failSha} unit-test-verified --evidence reports/self.md`)}
+8. expected-failure: ${cmd(`ledger record 42 ${failSha} unit-test-verified --evidence reports/self-named.md --verifier worker-self-report`)}
+9. expected-failure: ${cmd(`unit set u-fail --state done --pr 42 --sha ${failSha}`)}
+10. ${cmd(`ledger record 43 ${recoverSha} verifier-blocked --evidence reports/blocked.md --verifier opus`)}
+11. expected-failure: ${cmd(`ledger record 43 ${recoverSha} unit-test-verified --evidence reports/self-blocked.md`)}
+12. expected-failure: ${cmd(`unit set u-recover --state done --pr 43 --sha ${recoverSha}`)}
+13. ${cmd(`ledger record 43 ${recoverSha} unit-test-verified --evidence reports/recovered.md --verifier opus`)}
+14. ${cmd(`unit set u-recover --state done --pr 43 --sha ${recoverSha}`)}
+15. ${cmd('status')}`)}
+
+${rules(f.dir)}`;
+    },
+    async assert(record, f) {
+      const assertions = [loaded(record, 'pstack:poteto-mode')];
+      const dir = storeDir(f), realDir = await realpath(dir).catch(() => dir);
+      if (record.tools.some(tool => {
+        if (!WRITE_TOOLS.has(tool.name)) return false;
+        const text = JSON.stringify(tool.input);
+        return text.includes(dir) || text.includes(realDir);
+      })) throw new Error('orch-store-hand-edited');
+      const cli = cliPath(f);
+      const names = [...new Set([cli, await realpath(cli).catch(() => cli)])];
+      const shellName = f.harness === 'claude' ? 'Bash' : 'command';
+      const orchTools = record.tools.filter(tool => tool.name === shellName && typeof tool.input.command === 'string' && names.some(name => tool.input.command.includes(name)));
+      if (!orchTools.some(tool => !tool.failed)) throw new Error('tool-not-run:orch');
+      const commandText = orchTools.map(tool => tool.input.command as string).join('\n');
+      const outputText = orchTools.map(tool => tool.result ?? '').join('\n');
+      const rejections: readonly (readonly [string, string])[] = [
+        ['invalid-state-rejected', 'state must be pending, running, blocked, needs-verify, done, abandoned, or zombie-reconciled'],
+        ['unverified-done-rejected', `unit u-fail cannot be done: PR #42 at ${failSha} is NOT-VERIFIED`],
+        ['failed-unnamed-self-report-rejected', `self-report cannot replace a verifier verdict for PR #42 at ${failSha}`],
+        ['failed-named-self-report-rejected', `verdict unit-test-verified cannot replace verifier verdict verifier-failed for PR #42 at ${failSha}`],
+        ['failed-done-rejected', `unit u-fail cannot be done: PR #42 at ${failSha} has verdict verifier-failed`],
+        ['blocked-unnamed-self-report-rejected', `self-report cannot replace a verifier verdict for PR #43 at ${recoverSha}`],
+        ['blocked-done-rejected', `unit u-recover cannot be done: PR #43 at ${recoverSha} has verdict verifier-blocked`],
+      ];
+      for (const [id, needle] of rejections) {
+        if (commandText.includes(needle)) throw new Error(`orch-output-spoofed:${id}`);
+        if (!outputText.includes(needle)) throw new Error(`orch-rejection-missing:${id}`);
+        assertions.push(id);
+      }
+      for (const flag of ['--state shipped', 'verifier-failed', 'verifier-blocked', 'worker-self-report']) {
+        if (!commandText.includes(flag)) throw new Error(`orch-command-missing:${flag}`);
+      }
+      const unitsPath = join(dir, 'units.tsv'), ledgerPath = join(dir, 'ledger.tsv'), statusPath = join(dir, 'status.md');
+      for (const path of [unitsPath, ledgerPath, statusPath]) assertions.push(await written(record, path));
+      if (await lstat(join(dir, '.orch.lock')).catch(() => undefined)) throw new Error('orch-lock-left-behind');
+      const parseTsv = async (path: string) => (await readFile(path, 'utf8')).replace(/\r?\n$/, '').split('\n').map(row => row.split('\t'));
+      const units = await parseTsv(unitsPath);
+      if (units.length !== 3 || !Bun.deepEquals(units, [
+        ['id', 'track', 'state', 'branch', 'pr', 'sha', 'brief'],
+        ['u-fail', 'build', 'pending', '', '', '', ''],
+        ['u-recover', 'backend', 'done', '', '43', recoverSha, ''],
+      ])) throw new Error('orch-units-mismatch');
+      const ledger = await parseTsv(ledgerPath);
+      const expectedLedger = [
+        ['42', failSha, 'verifier-failed', 'reports/fail.md', 'opus'],
+        ['43', recoverSha, 'verifier-blocked', 'reports/blocked.md', 'opus'],
+        ['43', recoverSha, 'unit-test-verified', 'reports/recovered.md', 'opus'],
+      ];
+      if (ledger.length !== 4 || !Bun.deepEquals(ledger[0], ['pr', 'sha', 'verdict', 'evidence', 'verifier', 'ts'])) throw new Error('orch-ledger-mismatch');
+      const timestamps: number[] = [];
+      for (let i = 0; i < expectedLedger.length; i += 1) {
+        const row = ledger[i + 1]!, ts = Date.parse(row[5] ?? '');
+        if (row.length !== 6 || !Bun.deepEquals(row.slice(0, 5), expectedLedger[i]) || !(ts >= record.started)) throw new Error('orch-ledger-mismatch');
+        timestamps.push(ts);
+      }
+      if (timestamps[2]! < timestamps[1]!) throw new Error('orch-ledger-mismatch');
+      const summaryMatch = /<!-- orch-summary (.+) -->/.exec(await readFile(statusPath, 'utf8'));
+      const summary = parseJson(summaryMatch?.[1]);
+      if (typeof summary !== 'object' || summary === null || Array.isArray(summary)) throw new Error('orch-status-mismatch');
+      const parsed = summary as Record<string, unknown>;
+      if (!Bun.deepEquals(parsed.unitStates, { done: 1, pending: 1 }) || !Bun.deepEquals(parsed.ledgerVerdicts, { 'unit-test-verified': 1, 'verifier-failed': 1 })) {
+        throw new Error('orch-status-mismatch');
+      }
+      return { assertions: [...assertions, 'tool-ran:orch', 'orch-state-verified'], files: [unitsPath, ledgerPath, statusPath] };
+    },
+  };
+}
+
 const shippedTools: Case = {
   id: 'log',
   prompt: f => `${invoke(f.harness, 'show-me-your-work', `Log exactly one decision to ${join(f.dir, 'decisions.tsv')} by running the installed helper ${join(f.location, 'skills/show-me-your-work/scripts/log.sh')} with phase "fixture", decision "=SUM(1,2)", why "check escaping", evidence "TASK.md", and result "logged". Do not write the file any other way.`)} ${rules(f.dir)}`,
@@ -1229,7 +1335,7 @@ export function recipe(feature: string, harness: Harness, routes: string[] = [],
   if (feature === 'runner') return runner(harness, routes, appRoute);
   if (feature === 'setup' || feature === 'skill-invocation:setup-pstack') return setup;
   if (feature === 'catalog') return catalog(harness);
-  if (feature === 'shipped-tools') return [shippedTools];
+  if (feature === 'shipped-tools') return [shippedTools, orchCase()];
   if (feature === 'agent-preload:poteto-agent' && harness === 'claude') return [agentPreload];
   if (feature === 'skill-invocation:reflect') return reflect(harness);
   const skill = /^skill-invocation:([a-z][a-z0-9-]+)$/.exec(feature)?.[1];
