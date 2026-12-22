@@ -5,6 +5,7 @@ import {
   NotFoundError,
   UsageError,
   openStore,
+  parseUnitState,
   parseVerdict,
   type Counts,
   type Forge,
@@ -15,6 +16,7 @@ import {
   type StatusReport,
   type Store,
   type Unit,
+  type UnitState,
   type Verdict,
 } from "./store.ts";
 
@@ -46,14 +48,14 @@ interface UnitAddOptions {
 }
 
 interface UnitSetOptions {
-  readonly state: string;
+  readonly state: UnitState;
   readonly branch?: string;
   readonly pr?: number;
   readonly sha?: string;
 }
 
 interface UnitListOptions {
-  readonly state?: string;
+  readonly state?: UnitState;
   readonly track?: string;
 }
 
@@ -299,7 +301,7 @@ function createProgram(io: Io): Command {
       )
     );
   leaf(unit, "set <id>", "update a unit")
-    .requiredOption("--state <state>", "unit state")
+    .requiredOption("--state <state>", "unit state", parseUnitState)
     .option("--branch <branch>", "branch name")
     .option("--pr <number>", "pull request number", positiveInteger)
     .option("--sha <sha>", "commit SHA")
@@ -322,7 +324,7 @@ function createProgram(io: Io): Command {
     runStore(program, io, (store) => store.units.get(id), unitLine)
   );
   leaf(unit, "list", "list units")
-    .option("--state <state>", "filter by state")
+    .option("--state <state>", "filter by state", parseUnitState)
     .option("--track <track>", "filter by track")
     .action((options: UnitListOptions) =>
       runStore(

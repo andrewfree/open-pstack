@@ -382,10 +382,113 @@ describe("Store", () => {
       sha: "abc123",
       verdict: "live-ui-verified",
       evidence: "reports/live.md",
+      verifier: "sol",
     });
     expect(await store.ledger.summary()).toEqual({
       "live-ui-verified": 1,
     });
+  });
+
+  it("enforces unit state enum, verifier provenance, append-only history, and done checks", async () => {
+    const { directory, store } = await initializedStore();
+    await store.units.add({ id: "u1", track: "build" });
+
+    await expect(
+      store.units.set({ id: "u1", state: "shipped" as never })
+    ).rejects.toThrow("state must be");
+    await expect(
+      store.units.list({ state: "shipped" as never })
+    ).rejects.toThrow("state must be");
+
+    for (const verdict of [
+      "live-ui-verified",
+      "verifier-blocked",
+      "verifier-failed",
+    ] as const) {
+      await expect(
+        store.ledger.record({
+          pr: 42,
+          sha: "deadbeef",
+          verdict,
+          evidence: "reports/check.md",
+        })
+      ).rejects.toThrow(`verdict ${verdict} requires a verifier`);
+    }
+
+    await store.ledger.record({
+      pr: 42,
+      sha: "deadbeef",
+      verdict: "verifier-failed",
+      evidence: "reports/fail.md",
+      verifier: "opus",
+    });
+    await expect(
+      store.ledger.record({
+        pr: 42,
+        sha: "deadbeef",
+        verdict: "unit-test-verified",
+        evidence: "reports/self.md",
+      })
+    ).rejects.toThrow("self-report cannot replace a verifier verdict");
+    expect((await store.ledger.check({ pr: 42, sha: "deadbeef" })).verdict).toBe(
+      "verifier-failed"
+    );
+
+    await expect(
+      store.units.set({
+        id: "u1",
+        state: "done",
+        pr: 42,
+        sha: "deadbeef",
+      })
+    ).rejects.toThrow("cannot be done");
+
+    await store.ledger.record({
+      pr: 42,
+      sha: "deadbeef",
+      verdict: "verifier-blocked",
+      evidence: "reports/blocked.md",
+      verifier: "opus",
+    });
+    await expect(
+      store.units.set({
+        id: "u1",
+        state: "done",
+        pr: 42,
+        sha: "deadbeef",
+      })
+    ).rejects.toThrow("verifier-blocked");
+
+    await store.ledger.record({
+      pr: 42,
+      sha: "deadbeef",
+      verdict: "live-ui-verified",
+      evidence: "reports/pass.md",
+      verifier: "opus",
+    });
+    expect(
+      (await store.ledger.check({ pr: 42, sha: "deadbeef" })).verdict
+    ).toBe("live-ui-verified");
+    expect(await store.ledger.summary()).toEqual({ "live-ui-verified": 1 });
+
+    const report = await store.status.render();
+    expect(report.summary.ledgerVerdicts).toEqual({ "live-ui-verified": 1 });
+    expect(
+      report.ledger.filter((entry) => entry.pr === "42" && entry.sha === "deadbeef")
+    ).toHaveLength(3);
+
+    const ledgerLines = (await readFile(join(directory, "ledger.tsv"), "utf8"))
+      .trim()
+      .split("\n");
+    expect(ledgerLines).toHaveLength(4);
+
+    const completed = await store.units.set({
+      id: "u1",
+      state: "done",
+      pr: 42,
+      sha: "deadbeef",
+    });
+    expect(completed.state).toBe("done");
   });
 
   it("pushes, peeks, and atomically drains inbox pointers", async () => {

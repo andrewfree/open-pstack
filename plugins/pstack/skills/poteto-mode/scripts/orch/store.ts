@@ -18,6 +18,15 @@ const UNIT_HEADER = "id\ttrack\tstate\tbranch\tpr\tsha\tbrief";
 const LEDGER_HEADER = "pr\tsha\tverdict\tevidence\tverifier\tts";
 const LOCK_FILE = ".orch.lock";
 
+export type UnitState =
+  | "pending"
+  | "running"
+  | "blocked"
+  | "needs-verify"
+  | "done"
+  | "abandoned"
+  | "zombie-reconciled";
+
 export type Verdict =
   | "live-ui-verified"
   | "unit-test-verified"
@@ -28,7 +37,7 @@ export type Verdict =
 export interface Unit {
   readonly id: string;
   readonly track: string;
-  readonly state: string;
+  readonly state: UnitState;
   readonly branch: string;
   readonly pr: string;
   readonly sha: string;
@@ -122,14 +131,14 @@ export interface AddUnitParams {
 
 export interface SetUnitParams {
   readonly id: string;
-  readonly state: string;
+  readonly state: UnitState;
   readonly branch?: string;
   readonly pr?: number;
   readonly sha?: string;
 }
 
 export interface ListUnitsParams {
-  readonly state?: string;
+  readonly state?: UnitState;
   readonly track?: string;
 }
 
@@ -260,6 +269,31 @@ function isUnknownArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
 }
 
+function unitStateOrNull(value: string): UnitState | null {
+  switch (value) {
+    case "pending":
+    case "running":
+    case "blocked":
+    case "needs-verify":
+    case "done":
+    case "abandoned":
+    case "zombie-reconciled":
+      return value;
+    default:
+      return null;
+  }
+}
+
+export function parseUnitState(value: string): UnitState {
+  const state = unitStateOrNull(value);
+  if (state === null) {
+    throw new UserError(
+      "state must be pending, running, blocked, needs-verify, done, abandoned, or zombie-reconciled"
+    );
+  }
+  return state;
+}
+
 function verdictOrNull(value: string): Verdict | null {
   switch (value) {
     case "live-ui-verified":
@@ -271,6 +305,42 @@ function verdictOrNull(value: string): Verdict | null {
     default:
       return null;
   }
+}
+
+function requiresVerifier(verdict: Verdict): boolean {
+  return (
+    verdict === "live-ui-verified" ||
+    verdict === "verifier-blocked" ||
+    verdict === "verifier-failed"
+  );
+}
+
+function isBlockingVerdict(verdict: Verdict): boolean {
+  return verdict === "verifier-blocked" || verdict === "verifier-failed";
+}
+
+function effectiveLedgerEntries(
+  rows: readonly LedgerEntry[]
+): readonly LedgerEntry[] {
+  const byKey = new Map<string, LedgerEntry>();
+  for (const row of rows) {
+    byKey.set(`${row.pr}\t${row.sha}`, row);
+  }
+  return [...byKey.values()];
+}
+
+function latestLedgerEntry(
+  rows: readonly LedgerEntry[],
+  pr: string,
+  sha: string
+): LedgerEntry | undefined {
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (row !== undefined && row.pr === pr && row.sha === sha) {
+      return row;
+    }
+  }
+  return undefined;
 }
 
 function frontierPrStateOrNull(value: unknown): FrontierPrState | null {
@@ -472,15 +542,22 @@ async function writeTsv(
 
 async function readUnits(store: string): Promise<readonly Unit[]> {
   return (await readTsv(join(store, "units.tsv"), UNIT_HEADER, 7)).map(
-    (row) => ({
-      id: row[0] ?? "",
-      track: row[1] ?? "",
-      state: row[2] ?? "",
-      branch: row[3] ?? "",
-      pr: row[4] ?? "",
-      sha: row[5] ?? "",
-      brief: row[6] ?? "",
-    })
+    (row) => {
+      const rawState = row[2] ?? "";
+      const state = unitStateOrNull(rawState);
+      if (state === null) {
+        throw new UserError(`units.tsv has invalid state ${rawState}`);
+      }
+      return {
+        id: row[0] ?? "",
+        track: row[1] ?? "",
+        state,
+        branch: row[3] ?? "",
+        pr: row[4] ?? "",
+        sha: row[5] ?? "",
+        brief: row[6] ?? "",
+      };
+    }
   );
 }
 
@@ -770,7 +847,9 @@ function summarize(
 ): StatusSummary {
   return {
     unitStates: countValues(unitRows.map((unit) => unit.state)),
-    ledgerVerdicts: countValues(ledgerRows.map((row) => row.verdict)),
+    ledgerVerdicts: countValues(
+      effectiveLedgerEntries(ledgerRows).map((row) => row.verdict)
+    ),
     frontierGeneration: currentFrontier.generation,
     openGateIds: gateRows
       .filter((gate): gate is OpenGate => gate.kind === "open")
@@ -1336,7 +1415,7 @@ export function openStore(
       set: async (params) => {
         await beginWrite();
         const id = requiredCell(params.id, "unit id");
-        const state = requiredCell(params.state, "state");
+        const state = parseUnitState(requiredCell(params.state, "state"));
         const rows = [...(await readUnits(store))];
         const index = rows.findIndex((unit) => unit.id === id);
         const old = rows[index];
@@ -1359,6 +1438,18 @@ export function openStore(
               ? old.sha
               : requiredCell(params.sha, "SHA"),
         };
+        if (row.state === "done" && row.pr.length > 0 && row.sha.length > 0) {
+          const entry = latestLedgerEntry(
+            await readLedger(store),
+            row.pr,
+            row.sha
+          );
+          if (entry !== undefined && isBlockingVerdict(entry.verdict)) {
+            throw new UserError(
+              `unit ${row.id} cannot be done: PR #${row.pr} at ${row.sha} has verdict ${entry.verdict}`
+            );
+          }
+        }
         rows[index] = row;
         await saveUnits(store, rows);
         return row;
@@ -1379,7 +1470,7 @@ export function openStore(
         const state =
           params.state === undefined
             ? undefined
-            : requiredCell(params.state, "state");
+            : parseUnitState(requiredCell(params.state, "state"));
         const track =
           params.track === undefined
             ? undefined
@@ -1401,26 +1492,34 @@ export function openStore(
       record: async (params) => {
         await beginWrite();
         const verdict = parseVerdict(params.verdict);
+        const verifier =
+          params.verifier === undefined
+            ? ""
+            : requiredCell(params.verifier, "verifier");
+        if (requiresVerifier(verdict) && verifier.length === 0) {
+          throw new UserError(`verdict ${verdict} requires a verifier`);
+        }
         const row: LedgerEntry = {
           pr: String(positiveInteger(params.pr, "PR")),
           sha: requiredCell(params.sha, "SHA"),
           verdict,
           evidence: requiredCell(params.evidence, "evidence"),
-          verifier:
-            params.verifier === undefined
-              ? ""
-              : requiredCell(params.verifier, "verifier"),
+          verifier,
           ts: new Date().toISOString(),
         };
         const rows = [...(await readLedger(store))];
-        const index = rows.findIndex(
-          (old) => old.pr === row.pr && old.sha === row.sha
+        const hasVerifierHistory = rows.some(
+          (old) =>
+            old.pr === row.pr &&
+            old.sha === row.sha &&
+            old.verifier.trim().length > 0
         );
-        if (index < 0) {
-          rows.push(row);
-        } else {
-          rows[index] = row;
+        if (hasVerifierHistory && row.verifier.trim().length === 0) {
+          throw new UserError(
+            `self-report cannot replace a verifier verdict for PR #${row.pr} at ${row.sha}`
+          );
         }
+        rows.push(row);
         await saveLedger(store, rows);
         return row;
       },
@@ -1428,9 +1527,7 @@ export function openStore(
         ensureOpen();
         const pr = String(positiveInteger(params.pr, "PR"));
         const sha = requiredCell(params.sha, "SHA");
-        const row = (await readLedger(store)).find(
-          (value) => value.pr === pr && value.sha === sha
-        );
+        const row = latestLedgerEntry(await readLedger(store), pr, sha);
         if (row === undefined) {
           throw new NotFoundError("NOT-VERIFIED", {
             compact: "NOT-VERIFIED",
@@ -1442,7 +1539,9 @@ export function openStore(
       summary: async () => {
         ensureOpen();
         return countValues(
-          (await readLedger(store)).map((row) => row.verdict)
+          effectiveLedgerEntries(await readLedger(store)).map(
+            (row) => row.verdict
+          )
         );
       },
     },
