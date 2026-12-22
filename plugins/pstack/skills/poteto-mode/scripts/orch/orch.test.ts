@@ -503,6 +503,17 @@ describe("Store", () => {
     ).rejects.toThrow(
       "verdict type-check-only cannot replace verifier verdict verifier-failed"
     );
+    await expect(
+      store.ledger.record({
+        pr: 42,
+        sha: "deadbeef",
+        verdict: "verifier-blocked",
+        evidence: "reports/blocked-after-fail.md",
+        verifier: "opus",
+      })
+    ).rejects.toThrow(
+      "verdict verifier-blocked cannot replace verifier verdict verifier-failed"
+    );
     expect((await store.ledger.check({ pr: 42, sha: "deadbeef" })).verdict).toBe(
       "verifier-failed"
     );
@@ -541,17 +552,6 @@ describe("Store", () => {
           evidence: "reports/self.md",
         })
       ).rejects.toThrow("self-report cannot replace a verifier verdict");
-      await expect(
-        store.ledger.record({
-          pr: 44,
-          sha: legacySha,
-          verdict: "unit-test-verified",
-          evidence: "reports/self-named.md",
-          verifier: "worker-self-report",
-        })
-      ).rejects.toThrow(
-        `verdict unit-test-verified cannot replace verifier verdict ${verdict}`
-      );
       expect(
         (await store.ledger.check({ pr: 44, sha: legacySha })).verdict
       ).toBe(verdict);
@@ -565,17 +565,52 @@ describe("Store", () => {
           })
         ).rejects.toThrow(verdict);
       }
-      const replaced = await store.ledger.record({
-        pr: 44,
-        sha: legacySha,
-        verdict: "live-ui-verified",
-        evidence: "reports/new-live.md",
-        verifier: "opus",
-      });
-      expect(replaced.verdict).toBe("live-ui-verified");
-      expect(
-        await store.ledger.check({ pr: 44, sha: legacySha })
-      ).toEqual(replaced);
+      if (verdict === "verifier-blocked") {
+        const cleared = await store.ledger.record({
+          pr: 44,
+          sha: legacySha,
+          verdict: "unit-test-verified",
+          evidence: "reports/rerun-unit.md",
+          verifier: "opus",
+        });
+        expect(cleared.verdict).toBe("unit-test-verified");
+        expect(
+          await store.ledger.check({ pr: 44, sha: legacySha })
+        ).toEqual(cleared);
+        expect(
+          (
+            await store.units.set({
+              id: "u1",
+              state: "done",
+              pr: 44,
+              sha: legacySha,
+            })
+          ).state
+        ).toBe("done");
+      } else {
+        await expect(
+          store.ledger.record({
+            pr: 44,
+            sha: legacySha,
+            verdict: "unit-test-verified",
+            evidence: "reports/self-named.md",
+            verifier: "worker-self-report",
+          })
+        ).rejects.toThrow(
+          `verdict unit-test-verified cannot replace verifier verdict ${verdict}`
+        );
+        const replaced = await store.ledger.record({
+          pr: 44,
+          sha: legacySha,
+          verdict: "live-ui-verified",
+          evidence: "reports/new-live.md",
+          verifier: "opus",
+        });
+        expect(replaced.verdict).toBe("live-ui-verified");
+        expect(
+          await store.ledger.check({ pr: 44, sha: legacySha })
+        ).toEqual(replaced);
+      }
     }
   });
 
@@ -590,16 +625,16 @@ describe("Store", () => {
     const second = await store.ledger.record({
       pr: 42,
       sha: "deadbeef",
-      verdict: "verifier-failed",
-      evidence: "reports/fail.md",
-      verifier: "opus",
+      verdict: "verifier-blocked",
+      evidence: "reports/blocked.md",
+      verifier: "sol",
     });
     const third = await store.ledger.record({
       pr: 42,
       sha: "deadbeef",
-      verdict: "verifier-blocked",
-      evidence: "reports/blocked.md",
-      verifier: "sol",
+      verdict: "verifier-failed",
+      evidence: "reports/fail.md",
+      verifier: "opus",
     });
     const fourth = await store.ledger.record({
       pr: 42,
@@ -692,6 +727,17 @@ describe("Store", () => {
         blocking: true,
       },
       {
+        name: "attributed verifier-failed followed by legacy blank live-ui-verified",
+        rows: [
+          "42\tlegacy-live\tverifier-failed\treports/fail.md\topus\t2026-01-01T00:00:00.000Z",
+          "42\tlegacy-live\tlive-ui-verified\treports/live.md\t\t2026-01-01T00:01:00.000Z",
+        ],
+        expectedVerdict: "verifier-failed",
+        expectedVerifier: "opus",
+        expectedTs: "2026-01-01T00:00:00.000Z",
+        blocking: true,
+      },
+      {
         name: "named unit-test-verified followed by unnamed type-check-only",
         rows: [
           "42\tmid\tunit-test-verified\treports/unit.md\tsol\t2026-01-01T00:00:00.000Z",
@@ -750,6 +796,7 @@ describe("Store", () => {
     await store.units.add({ id: "u1", track: "build" });
     await store.units.add({ id: "u2", track: "build" });
     await store.units.add({ id: "u3", track: "docs" });
+    await store.units.add({ id: "u4", track: "backend" });
 
     await expect(
       store.units.set({
@@ -781,17 +828,6 @@ describe("Store", () => {
     await store.ledger.record({
       pr: 42,
       sha: "deadbeef",
-      verdict: "verifier-failed",
-      evidence: "reports/fail.md",
-      verifier: "opus",
-    });
-    await expect(
-      store.units.set({ id: "u1", state: "done" })
-    ).rejects.toThrow("verifier-failed");
-
-    await store.ledger.record({
-      pr: 42,
-      sha: "deadbeef",
       verdict: "verifier-blocked",
       evidence: "reports/blocked.md",
       verifier: "opus",
@@ -799,6 +835,17 @@ describe("Store", () => {
     await expect(
       store.units.set({ id: "u1", state: "done" })
     ).rejects.toThrow("verifier-blocked");
+
+    await store.ledger.record({
+      pr: 42,
+      sha: "deadbeef",
+      verdict: "verifier-failed",
+      evidence: "reports/fail.md",
+      verifier: "opus",
+    });
+    await expect(
+      store.units.set({ id: "u1", state: "done" })
+    ).rejects.toThrow("verifier-failed");
 
     await store.ledger.record({
       pr: 42,
@@ -824,6 +871,50 @@ describe("Store", () => {
           state: "done",
           pr: 43,
           sha: "cafebabe",
+        })
+      ).state
+    ).toBe("done");
+
+    await store.ledger.record({
+      pr: 44,
+      sha: "backend1",
+      verdict: "verifier-blocked",
+      evidence: "reports/env-blocked.md",
+      verifier: "opus",
+    });
+    await expect(
+      store.ledger.record({
+        pr: 44,
+        sha: "backend1",
+        verdict: "unit-test-verified",
+        evidence: "reports/self.md",
+      })
+    ).rejects.toThrow("self-report cannot replace a verifier verdict");
+    await expect(
+      store.units.set({
+        id: "u4",
+        state: "done",
+        pr: 44,
+        sha: "backend1",
+      })
+    ).rejects.toThrow("verifier-blocked");
+    const recovered = await store.ledger.record({
+      pr: 44,
+      sha: "backend1",
+      verdict: "unit-test-verified",
+      evidence: "reports/backend-pass.md",
+      verifier: "opus",
+    });
+    expect(
+      await store.ledger.check({ pr: 44, sha: "backend1" })
+    ).toEqual(recovered);
+    expect(
+      (
+        await store.units.set({
+          id: "u4",
+          state: "done",
+          pr: 44,
+          sha: "backend1",
         })
       ).state
     ).toBe("done");

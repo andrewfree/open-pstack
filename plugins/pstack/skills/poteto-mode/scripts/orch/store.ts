@@ -320,10 +320,14 @@ function isBlockingVerdict(verdict: Verdict): boolean {
 }
 
 function verdictAuthority(entry: LedgerEntry): number {
-  if (requiresVerifier(entry.verdict)) {
-    return 2;
+  const attributed = entry.verifier.trim().length > 0;
+  if (
+    entry.verdict === "verifier-failed" ||
+    entry.verdict === "live-ui-verified"
+  ) {
+    return attributed ? 3 : 2;
   }
-  if (entry.verifier.trim().length > 0) {
+  if (entry.verdict === "verifier-blocked" || attributed) {
     return 1;
   }
   return 0;
@@ -1823,6 +1827,7 @@ export function openStore(
           try {
             await lockRequest;
           } catch {
+            // A failed acquisition has no lock to release.
           }
         }
         const release = releaseLock;
