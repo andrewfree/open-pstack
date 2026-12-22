@@ -50,8 +50,11 @@ export function parseSession(harness: Harness, text: string, exitCode: number, s
   const context = messages.filter(e => e.payload.role === 'developer').flatMap(contents);
   const skills = texts.flatMap(text => [...text.matchAll(/<skill>\n<name>([^<]+)<\/name>\n<path>([^<]+)<\/path>/g)])
     .map(([, name, path]) => path!.includes('/plugins/cache/open-pstack/pstack/') ? name! : path!);
-  const tools = items.filter(i => i.type === 'command_execution' && typeof i.command === 'string').map(i => ({ name: 'command', id: String(i.id),
+  const commandTools = items.filter(i => i.type === 'command_execution' && typeof i.command === 'string').map(i => ({ name: 'command', id: String(i.id),
     input: { command: i.command as string }, result: typeof i.aggregated_output === 'string' ? i.aggregated_output : undefined, parent: null, failed: i.exit_code !== 0 }));
+  const fileChanges = items.filter(i => (i.type === 'file_change' || i.type === 'fileChange') && Array.isArray(i.changes))
+    .map(i => ({ name: 'file_change', id: String(i.id), input: { changes: i.changes }, parent: null, failed: i.status === 'failed' }));
+  const tools = [...commandTools, ...fileChanges];
   return { harness, exitCode, started, skills, commands, tools, context };
 }
 export async function codexInstallation(output: string, home: string, expected: string): Promise<string> {

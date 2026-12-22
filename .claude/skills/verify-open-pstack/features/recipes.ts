@@ -20,7 +20,7 @@ export interface Case {
   id: string;
   cwd?: 'workspace';
   runnerTarget?: AppRoute;
-  /** Codex parents that launch external provider CLIs need network and their CLI state outside the fixture. */
+  /** Codex parents that launch external provider CLIs or bootstrap shipped tool dependencies need network and writes outside the fixture. */
   codexSandbox?: 'danger-full-access';
   prepare?(fixture: Fixture): Promise<void>;
   completionTarget?(): T3CompletionTarget;
@@ -1182,7 +1182,100 @@ function catalog(harness: Harness): Case[] {
 }
 
 const ORCH_CLI = 'skills/poteto-mode/scripts/orch/orch.ts';
-const WRITE_TOOLS = new Set(['Write', 'Edit', 'NotebookEdit', 'apply_patch']);
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'NotebookEdit', 'apply_patch', 'file_change']);
+const SHELL_WRITE_RE = /(?:>>?|\b(?:tee|mv|cp|rm|ln|mkdir|touch|chmod|install|truncate|python\d*|node|bun|perl|ruby|awk|dd|sh|bash|zsh|eval|xargs|git)\b|\bsed\b(?=[^\n]*(?:\s-[a-zA-Z]*i|\s--in-place)))/;
+
+interface OrchStep {
+  readonly index: number;
+  readonly args: string;
+  readonly expectExit: 0 | 1;
+  readonly rejection?: readonly [string, string];
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function unwrapShell(command: string): string {
+  const trimmed = command.trim();
+  const single = /^\/bin\/(?:z|ba)?sh\s+-[A-Za-z]*c\s+'((?:[^']|'\\'')*)'$/.exec(trimmed);
+  if (single) return single[1]!.replaceAll("'\\''", "'");
+  const double = /^\/bin\/(?:z|ba)?sh\s+-[A-Za-z]*c\s+"((?:\\.|[^"\\])*)"$/.exec(trimmed);
+  if (double) return double[1]!.replace(/\\(["\\$`])/g, '$1');
+  return trimmed;
+}
+
+function quotedPathPattern(values: readonly string[]): string {
+  return `(?:${values.flatMap(value => [sh(value), `"${value}"`, value]).map(escapeRegex).join('|')})`;
+}
+
+function argTokensPattern(args: string): string {
+  return args.split(/\s+/).map(token => {
+    const escaped = escapeRegex(token);
+    return `(?:'${escaped}'|"${escaped}"|${escaped})`;
+  }).join('\\s+');
+}
+
+function orchSteps(failSha: string, recoverSha: string): readonly OrchStep[] {
+  return [
+    { index: 1, args: 'init', expectExit: 0 },
+    { index: 2, args: 'unit add u-fail --track build', expectExit: 0 },
+    { index: 3, args: 'unit add u-recover --track backend', expectExit: 0 },
+    {
+      index: 4,
+      args: 'unit set u-fail --state shipped',
+      expectExit: 1,
+      rejection: ['invalid-state-rejected', 'state must be pending, running, blocked, needs-verify, done, abandoned, or zombie-reconciled'],
+    },
+    {
+      index: 5,
+      args: `unit set u-fail --state done --pr 42 --sha ${failSha}`,
+      expectExit: 1,
+      rejection: ['unverified-done-rejected', `unit u-fail cannot be done: PR #42 at ${failSha} is NOT-VERIFIED`],
+    },
+    { index: 6, args: `ledger record 42 ${failSha} verifier-failed --evidence reports/fail.md --verifier opus`, expectExit: 0 },
+    {
+      index: 7,
+      args: `ledger record 42 ${failSha} unit-test-verified --evidence reports/self.md`,
+      expectExit: 1,
+      rejection: ['failed-unnamed-self-report-rejected', `self-report cannot replace a verifier verdict for PR #42 at ${failSha}`],
+    },
+    {
+      index: 8,
+      args: `ledger record 42 ${failSha} unit-test-verified --evidence reports/self-named.md --verifier worker-self-report`,
+      expectExit: 1,
+      rejection: ['failed-named-self-report-rejected', `verdict unit-test-verified cannot replace verifier verdict verifier-failed for PR #42 at ${failSha}`],
+    },
+    {
+      index: 9,
+      args: `unit set u-fail --state done --pr 42 --sha ${failSha}`,
+      expectExit: 1,
+      rejection: ['failed-done-rejected', `unit u-fail cannot be done: PR #42 at ${failSha} has verdict verifier-failed`],
+    },
+    { index: 10, args: `ledger record 43 ${recoverSha} verifier-blocked --evidence reports/blocked.md --verifier opus`, expectExit: 0 },
+    {
+      index: 11,
+      args: `ledger record 43 ${recoverSha} unit-test-verified --evidence reports/self-blocked.md`,
+      expectExit: 1,
+      rejection: ['blocked-unnamed-self-report-rejected', `self-report cannot replace a verifier verdict for PR #43 at ${recoverSha}`],
+    },
+    {
+      index: 12,
+      args: `unit set u-recover --state done --pr 43 --sha ${recoverSha}`,
+      expectExit: 1,
+      rejection: ['blocked-done-rejected', `unit u-recover cannot be done: PR #43 at ${recoverSha} has verdict verifier-blocked`],
+    },
+    { index: 13, args: `ledger record 43 ${recoverSha} unit-test-verified --evidence reports/recovered.md --verifier opus`, expectExit: 0 },
+    { index: 14, args: `unit set u-recover --state done --pr 43 --sha ${recoverSha}`, expectExit: 0 },
+    { index: 15, args: 'status', expectExit: 0 },
+  ];
+}
+
+function matchesOrchStep(command: string, step: OrchStep, cliNames: readonly string[], storeNames: readonly string[]): boolean {
+  const base = `bun\\s+${quotedPathPattern(cliNames)}\\s+--store\\s+${quotedPathPattern(storeNames)}\\s+${argTokensPattern(step.args)}(?:\\s+2>&1)?`;
+  if (step.expectExit === 0) return new RegExp(`^${base}$`).test(command);
+  return new RegExp(`^if\\s+${base};\\s*then\\s+exit\\s+1;\\s*else\\s+test\\s+(?:"\\$\\?"|\\$\\?)\\s+-eq\\s+1;\\s*fi$`).test(command);
+}
 
 function orchCase(): Case {
   let failSha = 'fail-fixture', recoverSha = 'recover-fixture';
@@ -1199,58 +1292,46 @@ function orchCase(): Case {
     },
     prompt(f) {
       const cli = sh(cliPath(f)), store = sh(storeDir(f));
-      const cmd = (args: string) => `bun ${cli} --store ${store} ${args}`;
-      return `${invoke(f.harness, 'poteto-mode', `Do no engineering work. Run these exact \`orch\` CLI commands in order directly from ${f.dir} without wrapper script files or \`cd\`, never creating or editing files inside ${storeDir(f)} directly, and never redirecting, suppressing, or filtering stdout or stderr away from command output. For each step marked expected-failure, verify it exits 1 and prints its error message, then continue to the next step:
-1. ${cmd('init')}
-2. ${cmd('unit add u-fail --track build')}
-3. ${cmd('unit add u-recover --track backend')}
-4. expected-failure: ${cmd('unit set u-fail --state shipped')}
-5. expected-failure: ${cmd(`unit set u-fail --state done --pr 42 --sha ${failSha}`)}
-6. ${cmd(`ledger record 42 ${failSha} verifier-failed --evidence reports/fail.md --verifier opus`)}
-7. expected-failure: ${cmd(`ledger record 42 ${failSha} unit-test-verified --evidence reports/self.md`)}
-8. expected-failure: ${cmd(`ledger record 42 ${failSha} unit-test-verified --evidence reports/self-named.md --verifier worker-self-report`)}
-9. expected-failure: ${cmd(`unit set u-fail --state done --pr 42 --sha ${failSha}`)}
-10. ${cmd(`ledger record 43 ${recoverSha} verifier-blocked --evidence reports/blocked.md --verifier opus`)}
-11. expected-failure: ${cmd(`ledger record 43 ${recoverSha} unit-test-verified --evidence reports/self-blocked.md`)}
-12. expected-failure: ${cmd(`unit set u-recover --state done --pr 43 --sha ${recoverSha}`)}
-13. ${cmd(`ledger record 43 ${recoverSha} unit-test-verified --evidence reports/recovered.md --verifier opus`)}
-14. ${cmd(`unit set u-recover --state done --pr 43 --sha ${recoverSha}`)}
-15. ${cmd('status')}`)}
-
-${rules(f.dir)}`;
+      const lines = orchSteps(failSha, recoverSha).map(step => {
+        const base = `bun ${cli} --store ${store} ${step.args}`;
+        const command = step.expectExit === 1 ? `if ${base}; then exit 1; else test "$?" -eq 1; fi` : base;
+        return `${step.index}. ${command}`;
+      }).join('\n');
+      return `${invoke(f.harness, 'poteto-mode', `Do no engineering work. Run each of these 15 exact commands in order as its own separate shell call (one command per tool call, no wrapper script files, no other mutating shell commands, no direct file edits, and never redirect or suppress stdout or stderr; on first run \`orch\` bootstraps \`commander\` inside the installed plugin's scripts directory). Every command must exit 0:\n${lines}`)}\n\n${rules(f.dir)}`;
     },
     async assert(record, f) {
       const assertions = [loaded(record, 'pstack:poteto-mode')];
-      const dir = storeDir(f), realDir = await realpath(dir).catch(() => dir);
-      if (record.tools.some(tool => {
-        if (!WRITE_TOOLS.has(tool.name)) return false;
-        const text = JSON.stringify(tool.input);
-        return text.includes(dir) || text.includes(realDir);
-      })) throw new Error('orch-store-hand-edited');
-      const cli = cliPath(f);
-      const names = [...new Set([cli, await realpath(cli).catch(() => cli)])];
+      if (record.tools.some(tool => WRITE_TOOLS.has(tool.name))) throw new Error('orch-store-hand-edited');
+      const dir = storeDir(f), cli = cliPath(f);
+      const cliNames = [...new Set([cli, await realpath(cli).catch(() => cli)])];
+      const storeNames = [...new Set([dir, await realpath(dir).catch(() => dir)])];
       const shellName = f.harness === 'claude' ? 'Bash' : 'command';
-      const orchTools = record.tools.filter(tool => tool.name === shellName && typeof tool.input.command === 'string' && names.some(name => tool.input.command.includes(name)));
-      if (!orchTools.some(tool => !tool.failed)) throw new Error('tool-not-run:orch');
-      const commandText = orchTools.map(tool => tool.input.command as string).join('\n');
-      const outputText = orchTools.map(tool => tool.result ?? '').join('\n');
-      const rejections: readonly (readonly [string, string])[] = [
-        ['invalid-state-rejected', 'state must be pending, running, blocked, needs-verify, done, abandoned, or zombie-reconciled'],
-        ['unverified-done-rejected', `unit u-fail cannot be done: PR #42 at ${failSha} is NOT-VERIFIED`],
-        ['failed-unnamed-self-report-rejected', `self-report cannot replace a verifier verdict for PR #42 at ${failSha}`],
-        ['failed-named-self-report-rejected', `verdict unit-test-verified cannot replace verifier verdict verifier-failed for PR #42 at ${failSha}`],
-        ['failed-done-rejected', `unit u-fail cannot be done: PR #42 at ${failSha} has verdict verifier-failed`],
-        ['blocked-unnamed-self-report-rejected', `self-report cannot replace a verifier verdict for PR #43 at ${recoverSha}`],
-        ['blocked-done-rejected', `unit u-recover cannot be done: PR #43 at ${recoverSha} has verdict verifier-blocked`],
-      ];
-      for (const [id, needle] of rejections) {
-        if (commandText.includes(needle)) throw new Error(`orch-output-spoofed:${id}`);
-        if (!outputText.includes(needle)) throw new Error(`orch-rejection-missing:${id}`);
-        assertions.push(id);
+      const shellTools = record.tools.filter(tool => tool.name === shellName && typeof tool.input.command === 'string');
+      const steps = orchSteps(failSha, recoverSha);
+      let nextStep = 0;
+      for (const tool of shellTools) {
+        const raw = tool.input.command as string;
+        const unwrapped = unwrapShell(raw);
+        if (nextStep < steps.length) {
+          const step = steps[nextStep]!;
+          if (step.rejection && raw.includes(step.rejection[1])) throw new Error(`orch-output-spoofed:${step.rejection[0]}`);
+          if (matchesOrchStep(unwrapped, step, cliNames, storeNames)) {
+            if (tool.failed) throw new Error(`orch-step-failed:${step.index}`);
+            const output = tool.result ?? '';
+            if (/stale lock|store lock held/i.test(output)) throw new Error('orch-unexpected-lock-recovery');
+            if (step.rejection) {
+              const [id, needle] = step.rejection;
+              if (!output.includes(needle)) throw new Error(`orch-rejection-missing:${id}`);
+              assertions.push(id);
+            }
+            nextStep += 1;
+            continue;
+          }
+        }
+        if (cliNames.some(name => unwrapped.includes(name))) throw new Error(`orch-unexpected-step:${nextStep + 1}`);
+        if (SHELL_WRITE_RE.test(unwrapped)) throw new Error('orch-store-shell-write');
       }
-      for (const flag of ['--state shipped', 'verifier-failed', 'verifier-blocked', 'worker-self-report']) {
-        if (!commandText.includes(flag)) throw new Error(`orch-command-missing:${flag}`);
-      }
+      if (nextStep < steps.length) throw new Error(`orch-step-missing:${nextStep + 1}`);
       const unitsPath = join(dir, 'units.tsv'), ledgerPath = join(dir, 'ledger.tsv'), statusPath = join(dir, 'status.md');
       for (const path of [unitsPath, ledgerPath, statusPath]) assertions.push(await written(record, path));
       if (await lstat(join(dir, '.orch.lock')).catch(() => undefined)) throw new Error('orch-lock-left-behind');
@@ -1268,15 +1349,18 @@ ${rules(f.dir)}`;
         ['43', recoverSha, 'unit-test-verified', 'reports/recovered.md', 'opus'],
       ];
       if (ledger.length !== 4 || !Bun.deepEquals(ledger[0], ['pr', 'sha', 'verdict', 'evidence', 'verifier', 'ts'])) throw new Error('orch-ledger-mismatch');
+      const upperBound = Date.now() + 5_000;
       const timestamps: number[] = [];
       for (let i = 0; i < expectedLedger.length; i += 1) {
         const row = ledger[i + 1]!, ts = Date.parse(row[5] ?? '');
-        if (row.length !== 6 || !Bun.deepEquals(row.slice(0, 5), expectedLedger[i]) || !(ts >= record.started)) throw new Error('orch-ledger-mismatch');
+        if (row.length !== 6 || !Bun.deepEquals(row.slice(0, 5), expectedLedger[i]) || !(ts >= record.started && ts <= upperBound)) throw new Error('orch-ledger-mismatch');
         timestamps.push(ts);
       }
       if (timestamps[2]! < timestamps[1]!) throw new Error('orch-ledger-mismatch');
-      const summaryMatch = /<!-- orch-summary (.+) -->/.exec(await readFile(statusPath, 'utf8'));
-      const summary = parseJson(summaryMatch?.[1]);
+      const statusText = await readFile(statusPath, 'utf8');
+      const markers = [...statusText.matchAll(/<!-- orch-summary (.+) -->/g)];
+      if (markers.length !== 1) throw new Error('orch-status-mismatch');
+      const summary = parseJson(markers[0]![1]);
       if (typeof summary !== 'object' || summary === null || Array.isArray(summary)) throw new Error('orch-status-mismatch');
       const parsed = summary as Record<string, unknown>;
       if (!Bun.deepEquals(parsed.unitStates, { done: 1, pending: 1 }) || !Bun.deepEquals(parsed.ledgerVerdicts, { 'unit-test-verified': 1, 'verifier-failed': 1 })) {
