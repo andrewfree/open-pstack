@@ -313,6 +313,12 @@ describe("Store", () => {
       await store.units.add({ id: "=SUM(A1)", track: "+build" })
     ).toMatchObject({ id: "'=SUM(A1)", track: "'+build" });
 
+    await store.ledger.record({
+      pr: 184530,
+      sha: "abc123",
+      verdict: "unit-test-verified",
+      evidence: "reports/u1.md",
+    });
     const updated = await store.units.set({
       id: "u1",
       state: "done",
@@ -389,7 +395,7 @@ describe("Store", () => {
     });
   });
 
-  it("enforces unit state enum, verifier provenance, append-only history, and done checks", async () => {
+  it("enforces unit state enum across API, CLI, and persisted units.tsv", async () => {
     const { directory, store } = await initializedStore();
     await store.units.add({ id: "u1", track: "build" });
 
@@ -399,6 +405,42 @@ describe("Store", () => {
     await expect(
       store.units.list({ state: "shipped" as never })
     ).rejects.toThrow("state must be");
+
+    const cliSet = runCli([
+      "--store",
+      directory,
+      "unit",
+      "set",
+      "u1",
+      "--state",
+      "shipped",
+    ]);
+    expect(cliSet.code).toBe(1);
+    expect(cliSet.stderr).toContain("state must be");
+
+    const cliList = runCli([
+      "--store",
+      directory,
+      "unit",
+      "list",
+      "--state",
+      "shipped",
+    ]);
+    expect(cliList.code).toBe(1);
+    expect(cliList.stderr).toContain("state must be");
+
+    await writeFile(
+      join(directory, "units.tsv"),
+      "id\ttrack\tstate\tbranch\tpr\tsha\tbrief\nu1\tbuild\tlanded\t\t\t\t\n"
+    );
+    await expect(store.units.list()).rejects.toThrow(
+      "units.tsv row 2 (u1) has invalid state landed"
+    );
+  });
+
+  it("enforces verifier provenance and verdict-class precedence", async () => {
+    const { directory, store } = await initializedStore();
+    await store.units.add({ id: "u1", track: "build" });
 
     for (const verdict of [
       "live-ui-verified",
@@ -413,6 +455,15 @@ describe("Store", () => {
           evidence: "reports/check.md",
         })
       ).rejects.toThrow(`verdict ${verdict} requires a verifier`);
+      await expect(
+        store.ledger.record({
+          pr: 42,
+          sha: "deadbeef",
+          verdict,
+          evidence: "reports/check.md",
+          verifier: "   \t  ",
+        })
+      ).rejects.toThrow("verifier must not be empty");
     }
 
     await store.ledger.record({
@@ -430,9 +481,275 @@ describe("Store", () => {
         evidence: "reports/self.md",
       })
     ).rejects.toThrow("self-report cannot replace a verifier verdict");
+    await expect(
+      store.ledger.record({
+        pr: 42,
+        sha: "deadbeef",
+        verdict: "unit-test-verified",
+        evidence: "reports/self-named.md",
+        verifier: "worker-self-report",
+      })
+    ).rejects.toThrow(
+      "verdict unit-test-verified cannot replace verifier verdict verifier-failed"
+    );
+    await expect(
+      store.ledger.record({
+        pr: 42,
+        sha: "deadbeef",
+        verdict: "type-check-only",
+        evidence: "reports/type-named.md",
+        verifier: "worker-self-report",
+      })
+    ).rejects.toThrow(
+      "verdict type-check-only cannot replace verifier verdict verifier-failed"
+    );
     expect((await store.ledger.check({ pr: 42, sha: "deadbeef" })).verdict).toBe(
       "verifier-failed"
     );
+
+    await store.ledger.record({
+      pr: 43,
+      sha: "cafe",
+      verdict: "unit-test-verified",
+      evidence: "reports/named-unit.md",
+      verifier: "sol",
+    });
+    await expect(
+      store.ledger.record({
+        pr: 43,
+        sha: "cafe",
+        verdict: "type-check-only",
+        evidence: "reports/unnamed-type.md",
+      })
+    ).rejects.toThrow("self-report cannot replace a verifier verdict");
+
+    for (const verdict of [
+      "verifier-failed",
+      "verifier-blocked",
+      "live-ui-verified",
+    ] as const) {
+      const legacySha = `legacy-${verdict}`;
+      await writeFile(
+        join(directory, "ledger.tsv"),
+        `pr\tsha\tverdict\tevidence\tverifier\tts\n44\t${legacySha}\t${verdict}\treports/legacy.md\t\t2026-01-01T00:00:00.000Z\n`
+      );
+      await expect(
+        store.ledger.record({
+          pr: 44,
+          sha: legacySha,
+          verdict: "unit-test-verified",
+          evidence: "reports/self.md",
+        })
+      ).rejects.toThrow("self-report cannot replace a verifier verdict");
+      await expect(
+        store.ledger.record({
+          pr: 44,
+          sha: legacySha,
+          verdict: "unit-test-verified",
+          evidence: "reports/self-named.md",
+          verifier: "worker-self-report",
+        })
+      ).rejects.toThrow(
+        `verdict unit-test-verified cannot replace verifier verdict ${verdict}`
+      );
+      expect(
+        (await store.ledger.check({ pr: 44, sha: legacySha })).verdict
+      ).toBe(verdict);
+      if (verdict !== "live-ui-verified") {
+        await expect(
+          store.units.set({
+            id: "u1",
+            state: "done",
+            pr: 44,
+            sha: legacySha,
+          })
+        ).rejects.toThrow(verdict);
+      }
+      const replaced = await store.ledger.record({
+        pr: 44,
+        sha: legacySha,
+        verdict: "live-ui-verified",
+        evidence: "reports/new-live.md",
+        verifier: "opus",
+      });
+      expect(replaced.verdict).toBe("live-ui-verified");
+      expect(
+        await store.ledger.check({ pr: 44, sha: legacySha })
+      ).toEqual(replaced);
+    }
+  });
+
+  it("retains append-only ledger rows and timestamps across updates", async () => {
+    const { directory, store } = await initializedStore();
+    const first = await store.ledger.record({
+      pr: 42,
+      sha: "deadbeef",
+      verdict: "unit-test-verified",
+      evidence: "reports/unit.md",
+    });
+    const second = await store.ledger.record({
+      pr: 42,
+      sha: "deadbeef",
+      verdict: "verifier-failed",
+      evidence: "reports/fail.md",
+      verifier: "opus",
+    });
+    const third = await store.ledger.record({
+      pr: 42,
+      sha: "deadbeef",
+      verdict: "verifier-blocked",
+      evidence: "reports/blocked.md",
+      verifier: "sol",
+    });
+    const fourth = await store.ledger.record({
+      pr: 42,
+      sha: "deadbeef",
+      verdict: "live-ui-verified",
+      evidence: "reports/pass.md",
+      verifier: "opus",
+    });
+    const expected = [first, second, third, fourth];
+
+    expect(
+      await store.ledger.check({ pr: 42, sha: "deadbeef" })
+    ).toEqual(fourth);
+    expect(await store.ledger.summary()).toEqual({ "live-ui-verified": 1 });
+
+    const report = await store.status.render();
+    expect(report.summary.ledgerVerdicts).toEqual({ "live-ui-verified": 1 });
+    expect(report.ledger).toEqual(expected);
+
+    const ledgerLines = (await readFile(join(directory, "ledger.tsv"), "utf8"))
+      .trim()
+      .split("\n");
+    expect(ledgerLines).toEqual([
+      "pr\tsha\tverdict\tevidence\tverifier\tts",
+      ...expected.map(
+        (row) =>
+          `${row.pr}\t${row.sha}\t${row.verdict}\t${row.evidence}\t${row.verifier}\t${row.ts}`
+      ),
+    ]);
+  });
+
+  it("applies verifier precedence when replaying pre-existing ledger history", async () => {
+    const { directory, store } = await initializedStore();
+    await store.units.add({ id: "u1", track: "build" });
+
+    const cases = [
+      {
+        name: "increasing timestamps",
+        rows: [
+          "42\tinc\tverifier-failed\treports/fail.md\topus\t2026-01-01T00:00:00.000Z",
+          "42\tinc\tunit-test-verified\treports/self.md\t\t2026-01-01T00:01:00.000Z",
+        ],
+        expectedVerdict: "verifier-failed",
+        expectedVerifier: "opus",
+        expectedTs: "2026-01-01T00:00:00.000Z",
+        blocking: true,
+      },
+      {
+        name: "decreasing timestamps",
+        rows: [
+          "42\tdec\tverifier-failed\treports/fail.md\topus\t2026-01-02T00:00:00.000Z",
+          "42\tdec\tunit-test-verified\treports/self.md\t\t2026-01-01T00:00:00.000Z",
+        ],
+        expectedVerdict: "verifier-failed",
+        expectedVerifier: "opus",
+        expectedTs: "2026-01-02T00:00:00.000Z",
+        blocking: true,
+      },
+      {
+        name: "equal timestamps",
+        rows: [
+          "42\teq\tverifier-failed\treports/fail.md\topus\t2026-01-01T00:00:00.000Z",
+          "42\teq\tunit-test-verified\treports/self.md\t\t2026-01-01T00:00:00.000Z",
+        ],
+        expectedVerdict: "verifier-failed",
+        expectedVerifier: "opus",
+        expectedTs: "2026-01-01T00:00:00.000Z",
+        blocking: true,
+      },
+      {
+        name: "named self-report after verifier",
+        rows: [
+          "42\tnamed\tverifier-failed\treports/fail.md\topus\t2026-01-01T00:00:00.000Z",
+          "42\tnamed\tunit-test-verified\treports/self.md\tworker-self-report\t2026-01-01T00:01:00.000Z",
+        ],
+        expectedVerdict: "verifier-failed",
+        expectedVerifier: "opus",
+        expectedTs: "2026-01-01T00:00:00.000Z",
+        blocking: true,
+      },
+      {
+        name: "legacy blank verifier followed by self-report",
+        rows: [
+          "42\tlegacy\tverifier-failed\treports/fail.md\t\t2026-01-01T00:00:00.000Z",
+          "42\tlegacy\tunit-test-verified\treports/self.md\t\t2026-01-01T00:01:00.000Z",
+        ],
+        expectedVerdict: "verifier-failed",
+        expectedVerifier: "",
+        expectedTs: "2026-01-01T00:00:00.000Z",
+        blocking: true,
+      },
+      {
+        name: "named unit-test-verified followed by unnamed type-check-only",
+        rows: [
+          "42\tmid\tunit-test-verified\treports/unit.md\tsol\t2026-01-01T00:00:00.000Z",
+          "42\tmid\ttype-check-only\treports/type.md\t\t2026-01-01T00:01:00.000Z",
+        ],
+        expectedVerdict: "unit-test-verified",
+        expectedVerifier: "sol",
+        expectedTs: "2026-01-01T00:00:00.000Z",
+        blocking: false,
+      },
+    ] as const;
+
+    for (const fixture of cases) {
+      const [pr, sha] = fixture.rows[0].split("\t");
+      await writeFile(
+        join(directory, "ledger.tsv"),
+        `pr\tsha\tverdict\tevidence\tverifier\tts\n${fixture.rows.join("\n")}\n`
+      );
+      expect(await store.ledger.check({ pr: Number(pr), sha: sha ?? "" })).toMatchObject({
+        verdict: fixture.expectedVerdict,
+        verifier: fixture.expectedVerifier,
+        ts: fixture.expectedTs,
+      });
+      expect(await store.ledger.summary()).toEqual({
+        [fixture.expectedVerdict]: 1,
+      });
+      expect((await store.status.render()).summary.ledgerVerdicts).toEqual({
+        [fixture.expectedVerdict]: 1,
+      });
+      if (fixture.blocking) {
+        await expect(
+          store.units.set({
+            id: "u1",
+            state: "done",
+            pr: Number(pr),
+            sha: sha ?? "",
+          })
+        ).rejects.toThrow("verifier-failed");
+      } else {
+        expect(
+          (
+            await store.units.set({
+              id: "u1",
+              state: "done",
+              pr: Number(pr),
+              sha: sha ?? "",
+            })
+          ).state
+        ).toBe("done");
+      }
+    }
+  });
+
+  it("gates done transitions on non-blocking ledger verification for PR units", async () => {
+    const { store } = await initializedStore();
+    await store.units.add({ id: "u1", track: "build" });
+    await store.units.add({ id: "u2", track: "build" });
+    await store.units.add({ id: "u3", track: "docs" });
 
     await expect(
       store.units.set({
@@ -441,7 +758,36 @@ describe("Store", () => {
         pr: 42,
         sha: "deadbeef",
       })
-    ).rejects.toThrow("cannot be done");
+    ).rejects.toThrow("NOT-VERIFIED");
+
+    await store.units.set({
+      id: "u1",
+      state: "needs-verify",
+      pr: 42,
+      sha: "deadbeef",
+    });
+    await expect(
+      store.units.set({ id: "u1", state: "done" })
+    ).rejects.toThrow("NOT-VERIFIED");
+
+    await expect(
+      store.units.set({
+        id: "u2",
+        state: "done",
+        pr: 43,
+      })
+    ).rejects.toThrow("missing a head SHA");
+
+    await store.ledger.record({
+      pr: 42,
+      sha: "deadbeef",
+      verdict: "verifier-failed",
+      evidence: "reports/fail.md",
+      verifier: "opus",
+    });
+    await expect(
+      store.units.set({ id: "u1", state: "done" })
+    ).rejects.toThrow("verifier-failed");
 
     await store.ledger.record({
       pr: 42,
@@ -451,12 +797,7 @@ describe("Store", () => {
       verifier: "opus",
     });
     await expect(
-      store.units.set({
-        id: "u1",
-        state: "done",
-        pr: 42,
-        sha: "deadbeef",
-      })
+      store.units.set({ id: "u1", state: "done" })
     ).rejects.toThrow("verifier-blocked");
 
     await store.ledger.record({
@@ -466,29 +807,113 @@ describe("Store", () => {
       evidence: "reports/pass.md",
       verifier: "opus",
     });
-    expect(
-      (await store.ledger.check({ pr: 42, sha: "deadbeef" })).verdict
-    ).toBe("live-ui-verified");
-    expect(await store.ledger.summary()).toEqual({ "live-ui-verified": 1 });
+    expect((await store.units.set({ id: "u1", state: "done" })).state).toBe(
+      "done"
+    );
 
-    const report = await store.status.render();
-    expect(report.summary.ledgerVerdicts).toEqual({ "live-ui-verified": 1 });
+    await store.ledger.record({
+      pr: 43,
+      sha: "cafebabe",
+      verdict: "unit-test-verified",
+      evidence: "reports/unit.md",
+    });
     expect(
-      report.ledger.filter((entry) => entry.pr === "42" && entry.sha === "deadbeef")
-    ).toHaveLength(3);
+      (
+        await store.units.set({
+          id: "u2",
+          state: "done",
+          pr: 43,
+          sha: "cafebabe",
+        })
+      ).state
+    ).toBe("done");
 
-    const ledgerLines = (await readFile(join(directory, "ledger.tsv"), "utf8"))
+    expect((await store.units.set({ id: "u3", state: "done" })).state).toBe(
+      "done"
+    );
+  });
+
+  it("serializes concurrent writes on a single store handle", async () => {
+    const firstStore = await initializedStore();
+    await firstStore.store.units.add({ id: "u1", track: "build" });
+
+    const [verifierResult, selfResult] = await Promise.allSettled([
+      firstStore.store.ledger.record({
+        pr: 50,
+        sha: "aaa",
+        verdict: "verifier-failed",
+        evidence: "reports/fail.md",
+        verifier: "opus",
+      }),
+      firstStore.store.ledger.record({
+        pr: 50,
+        sha: "aaa",
+        verdict: "unit-test-verified",
+        evidence: "reports/self.md",
+      }),
+    ]);
+    expect(verifierResult.status).toBe("fulfilled");
+    expect(selfResult.status).toBe("rejected");
+    const firstLines = (
+      await readFile(join(firstStore.directory, "ledger.tsv"), "utf8")
+    )
       .trim()
       .split("\n");
-    expect(ledgerLines).toHaveLength(4);
+    expect(firstLines).toHaveLength(2);
+    expect(
+      (await firstStore.store.ledger.check({ pr: 50, sha: "aaa" })).verdict
+    ).toBe("verifier-failed");
 
-    const completed = await store.units.set({
-      id: "u1",
-      state: "done",
-      pr: 42,
-      sha: "deadbeef",
-    });
-    expect(completed.state).toBe("done");
+    const secondStore = await initializedStore();
+    await secondStore.store.units.add({ id: "u1", track: "build" });
+    const [selfFirst, verifierSecond] = await Promise.all([
+      secondStore.store.ledger.record({
+        pr: 51,
+        sha: "bbb",
+        verdict: "unit-test-verified",
+        evidence: "reports/self.md",
+      }),
+      secondStore.store.ledger.record({
+        pr: 51,
+        sha: "bbb",
+        verdict: "verifier-failed",
+        evidence: "reports/fail.md",
+        verifier: "opus",
+      }),
+    ]);
+    const secondLines = (
+      await readFile(join(secondStore.directory, "ledger.tsv"), "utf8")
+    )
+      .trim()
+      .split("\n");
+    expect(secondLines).toEqual([
+      "pr\tsha\tverdict\tevidence\tverifier\tts",
+      `51\tbbb\tunit-test-verified\treports/self.md\t\t${selfFirst.ts}`,
+      `51\tbbb\tverifier-failed\treports/fail.md\topus\t${verifierSecond.ts}`,
+    ]);
+    expect(
+      (await secondStore.store.ledger.check({ pr: 51, sha: "bbb" })).verdict
+    ).toBe("verifier-failed");
+    await expect(
+      secondStore.store.units.set({
+        id: "u1",
+        state: "done",
+        pr: 51,
+        sha: "bbb",
+      })
+    ).rejects.toThrow("verifier-failed");
+
+    await Promise.all([
+      secondStore.store.units.add({ id: "u2", track: "build" }),
+      secondStore.store.units.add({ id: "u3", track: "build" }),
+      secondStore.store.units.add({ id: "u4", track: "build" }),
+    ]);
+    expect((await secondStore.store.units.list()).map((u) => u.id)).toEqual([
+      "u1",
+      "u2",
+      "u3",
+      "u4",
+    ]);
   });
 
   it("pushes, peeks, and atomically drains inbox pointers", async () => {
