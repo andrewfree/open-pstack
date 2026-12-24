@@ -20,4 +20,9 @@ A mock test is not live proof. Never perform PR writes from a candidate process 
 
 ## Headless
 
-The `shipped-tools` recipe in `recipes.ts` has the installed `show-me-your-work` workflow run its `log.sh` against a fixture TSV. It asserts the helper command ran from the installed plugin and the persisted row, including formula escaping. `orch`, `watch-pr`, `check-plan`, and the worktree audit have no case yet.
+The `shipped-tools` recipe in `recipes.ts` runs two cases:
+
+- `log`: has the installed `show-me-your-work` workflow run its `log.sh` against a fixture TSV, asserting the helper command ran from the installed plugin and the persisted row, including formula escaping.
+- `orch`: has the installed `poteto-mode` workflow run 15 exact-order `skills/poteto-mode/scripts/orch/orch.ts` commands against a disposable store with exact-exit-1 guards on expected failures and `codexSandbox: 'danger-full-access'` so `bootstrap.ts` can run `bun install --frozen-lockfile` into the installed plugin's `scripts/node_modules`. It rejects direct file edits (including Codex `file_change` items) and non-read-only auxiliary shell calls, and asserts invalid unit state rejection, `NOT-VERIFIED` and blocking-verdict `done` gates, `verifier-failed` protection against unnamed and named self-reports, attributed `unit-test-verified` recovery from `verifier-blocked`, append-only `ledger.tsv` retention with bounded timestamps, clean lock release with no stale-lock recovery, and a single `status.md` summary marker.
+
+`watch-pr`, `check-plan`, and the worktree audit have no case yet.

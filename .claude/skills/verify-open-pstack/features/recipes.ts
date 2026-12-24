@@ -20,7 +20,7 @@ export interface Case {
   id: string;
   cwd?: 'workspace';
   runnerTarget?: AppRoute;
-  /** Codex parents that launch external provider CLIs need network and their CLI state outside the fixture. */
+  /** Codex parents that launch external provider CLIs or bootstrap shipped tool dependencies need network and writes outside the fixture. */
   codexSandbox?: 'danger-full-access';
   prepare?(fixture: Fixture): Promise<void>;
   completionTarget?(): T3CompletionTarget;
@@ -1181,6 +1181,336 @@ function catalog(harness: Harness): Case[] {
   return [consumeSheet(harness, true), consumeSheet(harness, false), ...(harness === 'claude' ? [nativeAgents] : [])];
 }
 
+const ORCH_CLI = 'skills/poteto-mode/scripts/orch/orch.ts';
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'NotebookEdit', 'apply_patch', 'file_change']);
+const READ_ONLY_BINS = new Set(['pwd', 'ls', 'cat', 'head', 'tail', 'nl', 'wc', 'stat', 'file']);
+
+interface OrchStep {
+  readonly index: number;
+  readonly args: string;
+  readonly expectExit: 0 | 1;
+  readonly rejection?: readonly [string, string];
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function decodeShellWord(raw: string): string | null {
+  if (!raw.length) return null;
+  let out = '';
+  for (let i = 0; i < raw.length;) {
+    const ch = raw[i]!;
+    if (ch === "'") {
+      const end = raw.indexOf("'", i + 1);
+      if (end < 0) return null;
+      out += raw.slice(i + 1, end);
+      i = end + 1;
+    } else if (ch === '"') {
+      i += 1;
+      let closed = false;
+      while (i < raw.length) {
+        const inner = raw[i]!;
+        if (inner === '"') {
+          i += 1;
+          closed = true;
+          break;
+        }
+        if (inner === '\\') {
+          if (i + 1 >= raw.length) return null;
+          const next = raw[i + 1]!;
+          if (next === '\n') {
+            i += 2;
+            continue;
+          }
+          out += next === '"' || next === '\\' || next === '$' || next === '`' ? next : `\\${next}`;
+          i += 2;
+          continue;
+        }
+        out += inner;
+        i += 1;
+      }
+      if (!closed) return null;
+    } else if (ch === '\\') {
+      if (i + 1 >= raw.length) return null;
+      out += raw[i + 1]!;
+      i += 2;
+    } else if (/\s|[;|&<>()]/.test(ch)) {
+      return null;
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function unwrapShell(command: string): string {
+  const trimmed = command.trim();
+  const wrapped = /^\/bin\/(?:z|ba)?sh\s+-[A-Za-z]*c\s+([\s\S]+)$/.exec(trimmed);
+  if (!wrapped) return trimmed;
+  const decoded = decodeShellWord(wrapped[1]!);
+  return decoded === null ? trimmed : decoded.trim();
+}
+
+function splitReadOnlyWords(command: string): string[] | null {
+  const words: string[] = [];
+  let current = '';
+  let inWord = false;
+  for (let i = 0; i < command.length;) {
+    const ch = command[i]!;
+    if (ch === '\n' || ch === '\r') return null;
+    if (ch === ' ' || ch === '\t') {
+      if (inWord) {
+        words.push(current);
+        current = '';
+        inWord = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (!inWord) {
+      if (command.startsWith('2>/dev/null', i) && (i + 11 === command.length || command[i + 11] === ' ' || command[i + 11] === '\t')) {
+        i += 11;
+        continue;
+      }
+      if (command.startsWith('2>&1', i) && (i + 4 === command.length || command[i + 4] === ' ' || command[i + 4] === '\t')) {
+        i += 4;
+        continue;
+      }
+    }
+    if (ch === "'") {
+      const end = command.indexOf("'", i + 1);
+      if (end < 0) return null;
+      current += command.slice(i + 1, end);
+      inWord = true;
+      i = end + 1;
+      continue;
+    }
+    if (ch === '"') {
+      inWord = true;
+      i += 1;
+      let closed = false;
+      while (i < command.length) {
+        const inner = command[i]!;
+        if (inner === '"') {
+          i += 1;
+          closed = true;
+          break;
+        }
+        if (inner === '`' || (inner === '$' && command[i + 1] === '(')) return null;
+        if (inner === '\\') {
+          if (i + 1 >= command.length) return null;
+          const next = command[i + 1]!;
+          current += next === '"' || next === '\\' || next === '$' || next === '`' ? next : `\\${next}`;
+          i += 2;
+          continue;
+        }
+        current += inner;
+        i += 1;
+      }
+      if (!closed) return null;
+      continue;
+    }
+    if (ch === '\\') {
+      if (i + 1 >= command.length) return null;
+      current += command[i + 1]!;
+      inWord = true;
+      i += 2;
+      continue;
+    }
+    if (/[;&|`<>()]/.test(ch) || (ch === '$' && command[i + 1] === '(')) return null;
+    current += ch;
+    inWord = true;
+    i += 1;
+  }
+  if (inWord) words.push(current);
+  return words.length > 0 ? words : null;
+}
+
+function isReadOnlyAuxiliary(command: string): boolean {
+  const words = splitReadOnlyWords(command);
+  if (!words || words.length === 0) return false;
+  const [bin, ...rest] = words;
+  if (READ_ONLY_BINS.has(bin!)) return true;
+  if (bin === 'rg' || bin === 'grep') {
+    return !rest.some(arg => arg === '--pre' || arg === '--pre-glob' || arg.startsWith('--pre=') || arg.startsWith('--pre-glob='));
+  }
+  if (bin === 'sed') {
+    return rest.length >= 3 && rest[0] === '-n' && /^\d+(?:,\d+)?p$/.test(rest[1]!) && !rest.slice(2).some(arg => arg.startsWith('-'));
+  }
+  if (bin === 'git') {
+    return (rest[0] === 'status' || rest[0] === 'rev-parse') && !rest.slice(1).some(arg => arg === '--output' || arg.startsWith('--output='));
+  }
+  return false;
+}
+
+function quotedPathPattern(values: readonly string[]): string {
+  return `(?:${values.flatMap(value => [sh(value), `"${value}"`, value]).map(escapeRegex).join('|')})`;
+}
+
+function argTokensPattern(args: string): string {
+  return args.split(/\s+/).map(token => {
+    const escaped = escapeRegex(token);
+    return `(?:'${escaped}'|"${escaped}"|${escaped})`;
+  }).join('\\s+');
+}
+
+function orchSteps(failSha: string, recoverSha: string): readonly OrchStep[] {
+  return [
+    { index: 1, args: 'init', expectExit: 0 },
+    { index: 2, args: 'unit add u-fail --track build', expectExit: 0 },
+    { index: 3, args: 'unit add u-recover --track backend', expectExit: 0 },
+    {
+      index: 4,
+      args: 'unit set u-fail --state shipped',
+      expectExit: 1,
+      rejection: ['invalid-state-rejected', 'state must be pending, running, blocked, needs-verify, done, abandoned, or zombie-reconciled'],
+    },
+    {
+      index: 5,
+      args: `unit set u-fail --state done --pr 42 --sha ${failSha}`,
+      expectExit: 1,
+      rejection: ['unverified-done-rejected', `unit u-fail cannot be done: PR #42 at ${failSha} is NOT-VERIFIED`],
+    },
+    { index: 6, args: `ledger record 42 ${failSha} verifier-failed --evidence reports/fail.md --verifier opus`, expectExit: 0 },
+    {
+      index: 7,
+      args: `ledger record 42 ${failSha} unit-test-verified --evidence reports/self.md`,
+      expectExit: 1,
+      rejection: ['failed-unnamed-self-report-rejected', `self-report cannot replace a verifier verdict for PR #42 at ${failSha}`],
+    },
+    {
+      index: 8,
+      args: `ledger record 42 ${failSha} unit-test-verified --evidence reports/self-named.md --verifier worker-self-report`,
+      expectExit: 1,
+      rejection: ['failed-named-self-report-rejected', `verdict unit-test-verified cannot replace verifier verdict verifier-failed for PR #42 at ${failSha}`],
+    },
+    {
+      index: 9,
+      args: `unit set u-fail --state done --pr 42 --sha ${failSha}`,
+      expectExit: 1,
+      rejection: ['failed-done-rejected', `unit u-fail cannot be done: PR #42 at ${failSha} has verdict verifier-failed`],
+    },
+    { index: 10, args: `ledger record 43 ${recoverSha} verifier-blocked --evidence reports/blocked.md --verifier opus`, expectExit: 0 },
+    {
+      index: 11,
+      args: `ledger record 43 ${recoverSha} unit-test-verified --evidence reports/self-blocked.md`,
+      expectExit: 1,
+      rejection: ['blocked-unnamed-self-report-rejected', `self-report cannot replace a verifier verdict for PR #43 at ${recoverSha}`],
+    },
+    {
+      index: 12,
+      args: `unit set u-recover --state done --pr 43 --sha ${recoverSha}`,
+      expectExit: 1,
+      rejection: ['blocked-done-rejected', `unit u-recover cannot be done: PR #43 at ${recoverSha} has verdict verifier-blocked`],
+    },
+    { index: 13, args: `ledger record 43 ${recoverSha} unit-test-verified --evidence reports/recovered.md --verifier opus`, expectExit: 0 },
+    { index: 14, args: `unit set u-recover --state done --pr 43 --sha ${recoverSha}`, expectExit: 0 },
+    { index: 15, args: 'status', expectExit: 0 },
+  ];
+}
+
+function matchesOrchStep(command: string, step: OrchStep, cliNames: readonly string[], storeNames: readonly string[]): boolean {
+  const base = `bun\\s+${quotedPathPattern(cliNames)}\\s+--store\\s+${quotedPathPattern(storeNames)}\\s+${argTokensPattern(step.args)}(?:\\s+2>&1)?`;
+  if (step.expectExit === 0) return new RegExp(`^${base}$`).test(command);
+  return new RegExp(`^if\\s+${base};\\s*then\\s+exit\\s+1;\\s*else\\s+test\\s+(?:"\\$\\?"|\\$\\?)\\s+-eq\\s+1;\\s*fi$`).test(command);
+}
+
+function orchCase(): Case {
+  let failSha = 'fail-fixture', recoverSha = 'recover-fixture';
+  const storeDir = (f: Fixture) => join(f.dir, 'orch-store');
+  const cliPath = (f: Fixture) => join(f.location, ORCH_CLI);
+  return {
+    id: 'orch',
+    codexSandbox: 'danger-full-access',
+    async prepare(f) {
+      const nonce = crypto.randomUUID().slice(0, 8);
+      failSha = `fail-${nonce}`;
+      recoverSha = `recover-${nonce}`;
+      await rm(storeDir(f), { recursive: true, force: true });
+    },
+    prompt(f) {
+      const cli = sh(cliPath(f)), store = sh(storeDir(f));
+      const lines = orchSteps(failSha, recoverSha).map(step => {
+        const base = `bun ${cli} --store ${store} ${step.args}`;
+        const command = step.expectExit === 1 ? `if ${base}; then exit 1; else test "$?" -eq 1; fi` : base;
+        return `${step.index}. ${command}`;
+      }).join('\n');
+      return `${invoke(f.harness, 'poteto-mode', `Do no engineering work. Run each of these 15 exact commands in order as its own separate shell call (one command per tool call, no wrapper script files, no other mutating shell commands, no direct file edits, and never redirect or suppress stdout or stderr; on first run \`orch\` bootstraps \`commander\` inside the installed plugin's scripts directory). Every command must exit 0:\n${lines}`)}\n\n${rules(f.dir)}`;
+    },
+    async assert(record, f) {
+      const assertions = [loaded(record, 'pstack:poteto-mode')];
+      if (record.tools.some(tool => WRITE_TOOLS.has(tool.name))) throw new Error('orch-store-hand-edited');
+      const dir = storeDir(f), cli = cliPath(f);
+      const cliNames = [...new Set([cli, await realpath(cli).catch(() => cli)])];
+      const storeNames = [...new Set([dir, await realpath(dir).catch(() => dir)])];
+      const shellName = f.harness === 'claude' ? 'Bash' : 'command';
+      const shellTools = record.tools.filter(tool => tool.name === shellName && typeof tool.input.command === 'string');
+      const steps = orchSteps(failSha, recoverSha);
+      let nextStep = 0;
+      for (const tool of shellTools) {
+        const raw = tool.input.command as string;
+        const unwrapped = unwrapShell(raw);
+        if (nextStep < steps.length) {
+          const step = steps[nextStep]!;
+          if (step.rejection && raw.includes(step.rejection[1])) throw new Error(`orch-output-spoofed:${step.rejection[0]}`);
+          if (matchesOrchStep(unwrapped, step, cliNames, storeNames)) {
+            if (tool.failed) throw new Error(`orch-step-failed:${step.index}`);
+            const output = tool.result ?? '';
+            if (/replacing stale store lock|stealing store lock|store lock held/i.test(output)) throw new Error('orch-unexpected-lock-recovery');
+            if (step.rejection) {
+              const [id, needle] = step.rejection;
+              if (!output.includes(needle)) throw new Error(`orch-rejection-missing:${id}`);
+              assertions.push(id);
+            }
+            nextStep += 1;
+            continue;
+          }
+        }
+        if (cliNames.some(name => unwrapped.includes(name))) throw new Error(`orch-unexpected-step:${nextStep + 1}`);
+        if (!isReadOnlyAuxiliary(unwrapped)) throw new Error('orch-store-shell-write');
+      }
+      if (nextStep < steps.length) throw new Error(`orch-step-missing:${nextStep + 1}`);
+      const unitsPath = join(dir, 'units.tsv'), ledgerPath = join(dir, 'ledger.tsv'), statusPath = join(dir, 'status.md');
+      for (const path of [unitsPath, ledgerPath, statusPath]) assertions.push(await written(record, path));
+      if (await lstat(join(dir, '.orch.lock')).catch(() => undefined)) throw new Error('orch-lock-left-behind');
+      const parseTsv = async (path: string) => (await readFile(path, 'utf8')).replace(/\r?\n$/, '').split('\n').map(row => row.split('\t'));
+      const units = await parseTsv(unitsPath);
+      if (units.length !== 3 || !Bun.deepEquals(units, [
+        ['id', 'track', 'state', 'branch', 'pr', 'sha', 'brief'],
+        ['u-fail', 'build', 'pending', '', '', '', ''],
+        ['u-recover', 'backend', 'done', '', '43', recoverSha, ''],
+      ])) throw new Error('orch-units-mismatch');
+      const ledger = await parseTsv(ledgerPath);
+      const expectedLedger = [
+        ['42', failSha, 'verifier-failed', 'reports/fail.md', 'opus'],
+        ['43', recoverSha, 'verifier-blocked', 'reports/blocked.md', 'opus'],
+        ['43', recoverSha, 'unit-test-verified', 'reports/recovered.md', 'opus'],
+      ];
+      if (ledger.length !== 4 || !Bun.deepEquals(ledger[0], ['pr', 'sha', 'verdict', 'evidence', 'verifier', 'ts'])) throw new Error('orch-ledger-mismatch');
+      const upperBound = Date.now() + 5_000;
+      const timestamps: number[] = [];
+      for (let i = 0; i < expectedLedger.length; i += 1) {
+        const row = ledger[i + 1]!, ts = Date.parse(row[5] ?? '');
+        if (row.length !== 6 || !Bun.deepEquals(row.slice(0, 5), expectedLedger[i]) || !(ts >= record.started && ts <= upperBound)) throw new Error('orch-ledger-mismatch');
+        timestamps.push(ts);
+      }
+      if (timestamps[2]! < timestamps[1]!) throw new Error('orch-ledger-mismatch');
+      const statusText = await readFile(statusPath, 'utf8');
+      const markers = [...statusText.matchAll(/<!-- orch-summary (.+) -->/g)];
+      if (markers.length !== 1) throw new Error('orch-status-mismatch');
+      const summary = parseJson(markers[0]![1]);
+      if (typeof summary !== 'object' || summary === null || Array.isArray(summary)) throw new Error('orch-status-mismatch');
+      const parsed = summary as Record<string, unknown>;
+      if (!Bun.deepEquals(parsed.unitStates, { done: 1, pending: 1 }) || !Bun.deepEquals(parsed.ledgerVerdicts, { 'unit-test-verified': 1, 'verifier-failed': 1 })) {
+        throw new Error('orch-status-mismatch');
+      }
+      return { assertions: [...assertions, 'tool-ran:orch', 'orch-state-verified'], files: [unitsPath, ledgerPath, statusPath] };
+    },
+  };
+}
+
 const shippedTools: Case = {
   id: 'log',
   prompt: f => `${invoke(f.harness, 'show-me-your-work', `Log exactly one decision to ${join(f.dir, 'decisions.tsv')} by running the installed helper ${join(f.location, 'skills/show-me-your-work/scripts/log.sh')} with phase "fixture", decision "=SUM(1,2)", why "check escaping", evidence "TASK.md", and result "logged". Do not write the file any other way.`)} ${rules(f.dir)}`,
@@ -1229,7 +1559,7 @@ export function recipe(feature: string, harness: Harness, routes: string[] = [],
   if (feature === 'runner') return runner(harness, routes, appRoute);
   if (feature === 'setup' || feature === 'skill-invocation:setup-pstack') return setup;
   if (feature === 'catalog') return catalog(harness);
-  if (feature === 'shipped-tools') return [shippedTools];
+  if (feature === 'shipped-tools') return [shippedTools, orchCase()];
   if (feature === 'agent-preload:poteto-agent' && harness === 'claude') return [agentPreload];
   if (feature === 'skill-invocation:reflect') return reflect(harness);
   const skill = /^skill-invocation:([a-z][a-z0-9-]+)$/.exec(feature)?.[1];
