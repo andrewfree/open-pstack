@@ -5,7 +5,7 @@ This port applies the Cursor → Claude Code substitutions in skill bodies. Earl
 
 ## Unreleased
 
-- `poteto-mode` runner (Grok): walk both lexical and canonical (`realpathSync`) project ancestor chains during plugin discovery so symlinked lane directories catch physical-ancestor plugins, and accept an optional `projectStopRoot` boundary so unit tests stay hermetic above temporary directories (`#26`, `#27`).
+- `poteto-mode` runner (Grok): walk both lexical and canonical (`realpathSync`) project ancestor chains during plugin discovery so symlinked lane directories catch physical-ancestor plugins, read user Claude roots and `installPath` manifests through their canonical paths, scan the `plugins/` folder of a project `.claude` that is also a user Claude root for project manifests (`.claude-plugin/plugin.json`, `.grok-plugin/plugin.json`, `plugin.json`) and for folders that have only `hooks/hooks.json`, while still excluding `cache` and `marketplaces`, and accept an optional `projectStopRoot` boundary so unit tests stay hermetic above temporary directories (`#26`, `#27`).
 
 ## 1.16.1-local.3 isolates Grok hooks, registers Gemini 4 Neon, and updates the verifier
 

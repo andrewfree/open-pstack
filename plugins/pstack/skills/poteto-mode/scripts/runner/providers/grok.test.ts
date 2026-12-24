@@ -190,6 +190,16 @@ describe("grok parse", () => {
   });
 });
 
+function longestSymlinkChain(target: string, prefix: string): string {
+  let longest = target;
+  for (let index = 0; ; index += 1) {
+    const next = join(scratch, `${prefix}-${index}`);
+    symlinkSync(longest, next);
+    if (!existsSync(next)) return longest;
+    longest = next;
+  }
+}
+
 describe("grok plugin discovery", () => {
   const claudeHome = (): string => join(scratch, "user-home/.claude");
 
@@ -219,6 +229,45 @@ describe("grok plugin discovery", () => {
     });
     expect(discoverDisabledPlugins(project(), env(), null, scratch))
       .toEqual(["@scoped/plugin", "bare-key", "missing", "nameless", "papercuts", "pstack", "pstack-renamed"]);
+  });
+
+  it("reads an installPath manifest through its canonical directory when the path as given exceeds the symlink limit", () => {
+    const installed = join(scratch, "installed/linked");
+    mkdirSync(installed, { recursive: true });
+    writeJson(join(scratch, "manifests/plugin.json"), { name: "canonical-name" });
+    symlinkSync(join(scratch, "manifests"), join(installed, ".claude-plugin"));
+    const installPath = longestSymlinkChain(installed, "install-link");
+    expect(existsSync(join(installed, ".claude-plugin/plugin.json"))).toBe(true);
+    expect(existsSync(join(installPath, ".claude-plugin/plugin.json"))).toBe(false);
+    writeJson(join(claudeHome(), "plugins/installed_plugins.json"), {
+      plugins: { "linked@market": [{ installPath }] },
+    });
+    expect(discoverDisabledPlugins(project(), env(), null, scratch)).toEqual(["canonical-name", "linked"]);
+  });
+
+  it("reads CLAUDE_CONFIG_DIR through its canonical directory when the path as given exceeds the symlink limit", () => {
+    const configDir = join(scratch, "linked-config");
+    mkdirSync(configDir, { recursive: true });
+    writeJson(join(scratch, "linked-settings.json"), { enabledPlugins: { "from-config@market": true } });
+    symlinkSync(join(scratch, "linked-settings.json"), join(configDir, "settings.json"));
+    const linkedConfigDir = longestSymlinkChain(configDir, "config-link");
+    expect(existsSync(join(configDir, "settings.json"))).toBe(true);
+    expect(existsSync(linkedConfigDir)).toBe(true);
+    expect(existsSync(join(linkedConfigDir, "settings.json"))).toBe(false);
+    expect(discoverDisabledPlugins(project(), { CLAUDE_CONFIG_DIR: linkedConfigDir, PATH: "/bin" }, null, scratch))
+      .toEqual(["from-config"]);
+  });
+
+  it("reads HOME through its canonical directory when its .claude path as given exceeds the symlink limit", () => {
+    const linkedHome = join(scratch, "linked-home");
+    mkdirSync(linkedHome, { recursive: true });
+    writeJson(join(scratch, "linked-claude/settings.json"), { enabledPlugins: { "from-home@market": true } });
+    symlinkSync(join(scratch, "linked-claude"), join(linkedHome, ".claude"));
+    const home = longestSymlinkChain(linkedHome, "home-link");
+    expect(existsSync(join(linkedHome, ".claude"))).toBe(true);
+    expect(existsSync(home)).toBe(true);
+    expect(existsSync(join(home, ".claude"))).toBe(false);
+    expect(discoverDisabledPlugins(project(), { HOME: home, PATH: "/bin" }, null, scratch)).toEqual(["from-home"]);
   });
 
   it("reads a top-level installed_plugins record when it has no plugins key", () => {
@@ -548,15 +597,15 @@ describe("grok plugin discovery", () => {
     const longConfigDir = join(longHomeParent, "c");
     symlinkSync(realHome, longHome);
     symlinkSync(join(realHome, ".claude"), longConfigDir);
-    expect(discoverDisabledPlugins(join(realHome, "sub"), { HOME: longHome, PATH: "/bin" }, null, scratch))
+    expect(discoverDisabledPlugins(project(), { HOME: longHome, PATH: "/bin" }, null, scratch))
       .toEqual(["real-home-folder-plugin", "real-home-plugin"]);
     expect(discoverDisabledPlugins(
-      join(realHome, "sub"),
+      project(),
       { HOME: join(scratch, "other-home"), CLAUDE_CONFIG_DIR: longConfigDir, PATH: "/bin" },
       null,
       scratch
     )).toEqual(["real-home-folder-plugin", "real-home-plugin"]);
-    expect(renderGrokSidecarConfig(lane({ cwd: join(realHome, "sub") }), { HOME: longHome, PATH: "/bin" }, scratch))
+    expect(renderGrokSidecarConfig(lane({ cwd: project() }), { HOME: longHome, PATH: "/bin" }, scratch))
       .toContain('disabled = ["real-home-folder-plugin", "real-home-plugin"]\n');
 
     const sharedProject = join(scratch, "shared-claude-project");
